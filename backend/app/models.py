@@ -1,0 +1,121 @@
+from typing import Literal
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+Pronouns = Literal["", "He/Him", "She/Her", "They/Them", "Prefer not to say"]
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=1024)
+    captcha_challenge_id: str = Field(min_length=20, max_length=100)
+    captcha_answer: str = Field(min_length=1, max_length=10)
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+    captcha_challenge_id: str = Field(min_length=20, max_length=100)
+    captcha_answer: str = Field(min_length=1, max_length=10)
+
+
+class PasswordResetOtpRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class PasswordChangeRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class AccountRequest(BaseModel):
+    full_name: str = Field(min_length=2, max_length=100)
+    pronouns: Pronouns = ""
+    organization: str = Field(default="", max_length=120)
+    email: EmailStr
+    phone: str = Field(default="", max_length=30)
+    country: str = Field(default="", max_length=80)
+    state: str = Field(default="", max_length=80)
+    address: str = Field(default="", max_length=240)
+    pincode: str = Field(default="", max_length=20)
+    password: str = Field(min_length=12, max_length=128)
+    captcha_challenge_id: str = Field(min_length=20, max_length=100)
+    captcha_answer: str = Field(min_length=1, max_length=10)
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=100)
+    pronouns: Pronouns | None = None
+    organization: str | None = Field(default=None, max_length=120)
+    designation: str | None = Field(default=None, max_length=100)
+    phone: str | None = Field(default=None, max_length=30)
+    country: str | None = Field(default=None, max_length=80)
+    state: str | None = Field(default=None, max_length=80)
+    address: str | None = Field(default=None, max_length=240)
+    pincode: str | None = Field(default=None, max_length=20)
+
+
+class QuoteRequest(BaseModel):
+    route_id: str = Field(min_length=1, max_length=20)
+    cargo_type: str = Field(min_length=1, max_length=100)
+    containers: int = Field(ge=1, le=500)
+    customer_name: str | None = Field(default=None, max_length=120)
+    customer_user_id: int | None = Field(default=None, gt=0)
+
+
+class RouteRequest(BaseModel):
+    origin: str
+    destination: str
+    cargo_type: str = Field(min_length=1, max_length=100)
+    containers: int = Field(ge=1, le=500)
+
+
+class QuotationRequest(BaseModel):
+    origin: str
+    destination: str
+    cargo_type: str
+    containers: int
+
+
+class RouteInput(BaseModel):
+    origin: str = Field(min_length=1, max_length=120)
+    destination: str = Field(min_length=1, max_length=120)
+    distance_nm: int = Field(ge=1, le=1_000_000)
+    transit_days: int = Field(ge=1, le=1_000)
+    transshipments: int = Field(ge=0, le=50)
+    route_type: str = Field(min_length=1, max_length=80)
+    base_freight_usd: float = Field(gt=0, le=1_000_000_000)
+
+
+class CreateRouteRequest(RouteInput):
+    route_id: str = Field(min_length=1, max_length=20)
+
+
+class PricingInput(BaseModel):
+    route_id: str = Field(
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    fuel_surcharge_usd: float = Field(ge=0, le=1_000_000_000)
+    port_charge_usd: float = Field(ge=0, le=1_000_000_000)
+    demand_factor: float = Field(gt=0, le=100)
+    risk_surcharge_usd: float = Field(ge=0, le=1_000_000_000)
+    target_margin_percent: float = Field(ge=0, lt=100)
+
+
+class CreatePricingRequest(PricingInput):
+    pricing_id: str = Field(
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+
+
+class UpdateQuoteStatusRequest(BaseModel):
+    status: str = Field(min_length=1, max_length=50)
+
+
+class UpdateShipmentStatusRequest(BaseModel):
+    status: str = Field(min_length=1, max_length=60)

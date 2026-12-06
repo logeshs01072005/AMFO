@@ -1,0 +1,40 @@
+# AMFO backend setup
+
+## Local development
+
+Run `start_servers.bat` from the project root. On first startup, the backend asks for the admin password and Supabase project settings. It stores them encrypted for the current Windows account under `%LOCALAPPDATA%\AMFO\startup-credentials.json`; later launches reuse them. The admin email is `admin@port.com`. Do not share the Supabase Secret key or commit the encrypted credentials file.
+
+In Supabase, enable Authentication email sending before testing password recovery. Configure a custom SMTP provider under **Authentication → SMTP Settings** to deliver to arbitrary user email addresses; Supabase's default sender is restricted for development. In **Authentication → Email Templates → Reset Password**, use the `{{ .Token }}` template value so the app's six-digit OTP screen matches the message. Set the project Site URL and allowed redirect URLs for your frontend when deploying.
+
+The backend uses Supabase Auth for password verification, user creation, and password recovery. Existing users and admin accounts stored locally are migrated to Supabase on successful legacy sign-in or when they request a password reset. Local profile and quotation data remains in `backend\data\users.sqlite3`. User roles and profiles continue to be served by the backend.
+
+To re-enter Supabase settings, remove `%LOCALAPPDATA%\AMFO\startup-credentials.json` and run the launcher again. The frontend can still be started separately:
+
+```powershell
+cd D:\AMFO\frontend
+npm run dev
+```
+
+Sign in on the Vite page with the configured admin email and password. There are no default admin credentials or public admin registration. Login and customer-account creation use a local, one-use math CAPTCHA challenge that expires after five minutes. Regular customers can create accounts from the login screen, and signed-in admins can also create customer accounts from the dashboard. Account creation captures optional organization, phone, country, state/province, street address, and postal code details; users can edit their profile details from either dashboard. Designation is managed from profile editing rather than account creation.
+
+The frontend uses `http://127.0.0.1:8000` by default. Open the frontend at `http://127.0.0.1:5173` so the browser sends its session cookie to the API. Set `VITE_API_BASE_URL` when the API is hosted elsewhere.
+
+## Route data
+
+The API reads `app\agents\data\routes.csv`. Its required columns are `route_id`, `origin`, `destination`, `distance_nm`, `transit_days`, `transshipments`, `route_type`, and `base_freight_usd`. Administrators can add, edit, and delete routes from the **Routes** section; changes are validated and saved atomically to the CSV file and appear in customer route listings immediately. Customer route cards show the estimated selling price and expandable cost, surcharge, demand, and margin details; profit amounts are reserved for the admin portal. Routes without a matching pricing row are marked unavailable for quotation. Route IDs are restricted to letters, numbers, underscores, and hyphens, and route text that begins with spreadsheet-formula characters is rejected. Routes referenced by existing quotations cannot be deleted. Optional columns such as `origin_port`, `destination_port`, `carrier`, `service_frequency`, `via_ports`, `container_types`, `cargo_types`, `estimated_co2_kg_per_container`, and `schedule_reliability_pct` are preserved when present; unavailable details are left unspecified. Use **Refresh** in either portal to reload the latest routes and account data.
+
+The API reads `app\agents\data\pricing.csv`. Administrators can add, edit, and delete its records from **Pricing Management**. Changes are validated and saved atomically, then used immediately for route prices and future quotations. Each route can have at most one pricing record; deleting a record makes that route unavailable for new quotations until pricing is added again. Pricing IDs and route IDs may contain only letters, numbers, underscores, and hyphens.
+
+## Quotation generation
+
+`POST /api/quotations` prices the customer's selected route before saving the quotation. `POST /api/quotations/generate` first selects a route, then uses the same pricing flow. Both apply the matching row in `app\agents\data\pricing.csv`, calculate operating and demand-adjusted costs, and apply the target margin to produce the selling price. Customer responses include the cost and margin breakdown and final quotation, but omit per-container and total profit amounts; admins see profit per quotation in the quotations table and details, plus total quoted profit on the admin dashboard. A new quotation is rejected if the selected route has no pricing row instead of silently using base freight. Older quotations without pricing data remain visible with pricing marked unavailable.
+
+Administrators creating a quotation can select a registered customer account. The quotation is associated with that account and appears in the customer's quotation list when they sign in; creating an account first is required.
+
+## Tests
+
+From `backend`:
+
+```powershell
+.\venv\Scripts\python.exe -m unittest discover -s tests
+```

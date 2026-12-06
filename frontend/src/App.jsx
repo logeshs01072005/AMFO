@@ -1,0 +1,2692 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { jsPDF } from 'jspdf'
+import './App.css'
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const SHIPMENT_STATUSES = [
+  'Not booked',
+  'Booked',
+  'Departed origin',
+  'In transit',
+  'Arrived at destination port',
+  'Delivered',
+]
+
+async function apiRequest(path, options = {}) {
+  let response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      ...options,
+    })
+  } catch (error) {
+    if (error.name === 'AbortError') throw error
+    throw new Error('Could not connect to the AMFO server. Check that the backend is running.')
+  }
+
+  let data
+  try {
+    data = await response.json()
+  } catch {
+    throw new Error('The AMFO server returned an invalid response.')
+  }
+  if (!response.ok) {
+    const detail = typeof data.detail === 'string' ? data.detail : null
+    const error = new Error(detail || `The request failed (${response.status}).`)
+    error.status = response.status
+    throw error
+  }
+  return data
+}
+
+async function requestCaptchaChallenge() {
+  return apiRequest('/api/auth/captcha')
+}
+
+function formatUsd(value) {
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+
+function downloadQuotationPdf(quote) {
+  const pdf = new jsPDF({ unit: 'pt', format: 'a4' })
+  const margin = 48
+  const pageWidth = pdf.internal.pageSize.getWidth()
+  const pageHeight = pdf.internal.pageSize.getHeight()
+  const contentWidth = pageWidth - margin * 2
+  const colors = {
+    navy: [19, 47, 62],
+    teal: [11, 124, 132],
+    ink: [43, 61, 71],
+    muted: [111, 130, 138],
+    border: [222, 231, 234],
+    pale: [244, 248, 249],
+    white: [255, 255, 255],
+  }
+  let cursorY = 132
+
+  pdf.setProperties({
+    title: `AMFO Quotation ${quote.id}`,
+    subject: `Freight quotation ${quote.id}`,
+  })
+
+  function drawContinuationHeader() {
+    pdf.setFillColor(...colors.navy)
+    pdf.rect(0, 0, pageWidth, 54, 'F')
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(12)
+    pdf.setTextColor(...colors.white)
+    pdf.text('AMFO  |  FREIGHT QUOTATION', margin, 33)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(9)
+    pdf.text(quote.id, pageWidth - margin, 33, { align: 'right' })
+    cursorY = 76
+  }
+
+  function ensureSpace(height) {
+    if (cursorY + height > pageHeight - 58) {
+      pdf.addPage()
+      drawContinuationHeader()
+    }
+  }
+
+  function addSectionHeading(title, note = '') {
+    ensureSpace(25)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(9)
+    pdf.setTextColor(...colors.teal)
+    pdf.text(title.toUpperCase(), margin, cursorY)
+    if (note) {
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(8)
+      pdf.setTextColor(...colors.muted)
+      pdf.text(note, pageWidth - margin, cursorY, { align: 'right' })
+    }
+    pdf.setDrawColor(...colors.border)
+    pdf.setLineWidth(0.7)
+    pdf.line(margin, cursorY + 7, pageWidth - margin, cursorY + 7)
+    cursorY += 19
+  }
+
+  function addDetailCard(x, y, width, label, value, subvalue = '') {
+    const height = 58
+    pdf.setFillColor(...colors.pale)
+    pdf.setDrawColor(...colors.border)
+    pdf.roundedRect(x, y, width, height, 5, 5, 'FD')
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(7)
+    pdf.setTextColor(...colors.muted)
+    pdf.text(label.toUpperCase(), x + 10, y + 14)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(9)
+    pdf.setTextColor(...colors.ink)
+    const valueLines = pdf.splitTextToSize(String(value ?? 'Not provided'), width - 20).slice(0, 2)
+    pdf.text(valueLines, x + 10, y + 27)
+    if (subvalue) {
+      pdf.setFont('helvetica', 'normal')
+      pdf.setFontSize(7)
+      pdf.setTextColor(...colors.muted)
+      const subvalueLines = pdf.splitTextToSize(String(subvalue), width - 20).slice(0, 1)
+      pdf.text(subvalueLines, x + 10, y + 51)
+    }
+  }
+
+  function addPricingTableHeading() {
+    pdf.setFillColor(...colors.pale)
+    pdf.roundedRect(margin, cursorY, contentWidth, 21, 3, 3, 'F')
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(7)
+    pdf.setTextColor(...colors.muted)
+    pdf.text('DESCRIPTION', margin + 9, cursorY + 14)
+    pdf.text('AMOUNT (USD)', pageWidth - margin - 9, cursorY + 14, { align: 'right' })
+    cursorY += 21
+  }
+
+  function addPricingRow(label, value, emphasize = false) {
+    const rowHeight = 19
+    if (cursorY + rowHeight > pageHeight - 130) {
+      pdf.addPage()
+      drawContinuationHeader()
+      addPricingTableHeading()
+    }
+    pdf.setDrawColor(...colors.border)
+    pdf.setLineWidth(0.35)
+    pdf.line(margin, cursorY + rowHeight, pageWidth - margin, cursorY + rowHeight)
+    pdf.setFont('helvetica', emphasize ? 'bold' : 'normal')
+    pdf.setFontSize(8.5)
+    pdf.setTextColor(...(emphasize ? colors.ink : colors.muted))
+    pdf.text(label, margin + 9, cursorY + 13)
+    pdf.setFont('helvetica', emphasize ? 'bold' : 'normal')
+    pdf.setTextColor(...colors.ink)
+    pdf.text(String(value ?? 'Not provided'), pageWidth - margin - 9, cursorY + 13, { align: 'right' })
+    cursorY += rowHeight
+  }
+
+  function addFinalSummary() {
+    const height = 67
+    if (cursorY + height > pageHeight - 58) {
+      pdf.addPage()
+      drawContinuationHeader()
+    }
+    pdf.setFillColor(237, 247, 247)
+    pdf.setDrawColor(202, 225, 227)
+    pdf.roundedRect(margin, cursorY + 5, contentWidth, height, 6, 6, 'FD')
+
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(7)
+    pdf.setTextColor(...colors.muted)
+    pdf.text('TOTAL COST', margin + 13, cursorY + 24)
+    pdf.setFontSize(10)
+    pdf.setTextColor(...colors.ink)
+    pdf.text(quote.totalCost == null ? 'Not available' : formatUsd(quote.totalCost), margin + 13, cursorY + 42)
+
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(7)
+    pdf.setTextColor(...colors.teal)
+    pdf.text('FINAL QUOTATION', pageWidth - margin - 13, cursorY + 24, { align: 'right' })
+    pdf.setFontSize(17)
+    pdf.setTextColor(...colors.navy)
+    pdf.text(String(quote.amount || 'Pricing unavailable'), pageWidth - margin - 13, cursorY + 47, { align: 'right' })
+    cursorY += height + 14
+  }
+
+  pdf.setFillColor(...colors.navy)
+  pdf.rect(0, 0, pageWidth, 108, 'F')
+  pdf.setFillColor(...colors.teal)
+  pdf.roundedRect(margin, 25, 38, 38, 6, 6, 'F')
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(16)
+  pdf.setTextColor(...colors.white)
+  pdf.text('A', margin + 19, 50, { align: 'center' })
+  pdf.setFontSize(13)
+  pdf.text('AMFO', margin + 48, 41)
+  pdf.setFont('helvetica', 'normal')
+  pdf.setFontSize(7)
+  pdf.setTextColor(191, 210, 216)
+  pdf.text('MARITIME FREIGHT', margin + 48, 54)
+
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(16)
+  pdf.setTextColor(...colors.white)
+  pdf.text('FREIGHT QUOTATION', margin, 88)
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(9)
+  pdf.text(quote.id, pageWidth - margin, 38, { align: 'right' })
+
+  const statusText = String(quote.status || 'Pending').toUpperCase()
+  const statusWidth = Math.max(58, pdf.getTextWidth(statusText) + 18)
+  const statusX = pageWidth - margin - statusWidth
+  pdf.setFillColor(38, 76, 88)
+  pdf.roundedRect(statusX, 49, statusWidth, 19, 9, 9, 'F')
+  pdf.setFont('helvetica', 'bold')
+  pdf.setFontSize(7)
+  pdf.setTextColor(220, 239, 239)
+  pdf.text(statusText, statusX + statusWidth / 2, 62, { align: 'center' })
+
+  addSectionHeading('Shipment overview')
+  const gap = 9
+  const cardWidth = (contentWidth - gap) / 2
+  const firstCardY = cursorY
+  addDetailCard(margin, firstCardY, cardWidth, 'Customer', quote.company, quote.customerEmail)
+  addDetailCard(
+    margin + cardWidth + gap,
+    firstCardY,
+    cardWidth,
+    'Route',
+    `${quote.origin} to ${quote.destination}`,
+    quote.routeId ? `Route ${quote.routeId}` : '',
+  )
+  addDetailCard(
+    margin,
+    firstCardY + 66,
+    cardWidth,
+    'Cargo and equipment',
+    quote.cargo,
+    `${quote.containers} x 40ft container${quote.containers === 1 ? '' : 's'}`,
+  )
+  addDetailCard(
+    margin + cardWidth + gap,
+    firstCardY + 66,
+    cardWidth,
+    'Estimated transit',
+    `${quote.transitDays} days`,
+    `Quote date: ${quote.date}`,
+  )
+  cursorY = firstCardY + 134
+
+  addSectionHeading('Pricing breakdown', 'Per 40ft container unless noted')
+  addPricingTableHeading()
+  if (quote.pricing && quote.margin) {
+    addPricingRow('Base freight', formatUsd(quote.pricing.base_freight_usd))
+    addPricingRow('Fuel surcharge', formatUsd(quote.pricing.fuel_surcharge_usd))
+    addPricingRow('Port charge', formatUsd(quote.pricing.port_charge_usd))
+    addPricingRow('Risk surcharge', formatUsd(quote.pricing.risk_surcharge_usd))
+    addPricingRow('Operating cost', formatUsd(quote.pricing.operating_cost_usd), true)
+    addPricingRow('Demand factor', `${Number(quote.pricing.demand_factor).toFixed(2)}x`)
+    addPricingRow('Demand-adjusted cost', formatUsd(quote.pricing.demand_adjusted_cost_usd), true)
+    addPricingRow('Selling price per container', formatUsd(quote.margin.selling_price_per_container_usd), true)
+  } else {
+    addPricingRow('Pricing details', quote.pricingError || 'Pricing is unavailable for this route.')
+  }
+  addFinalSummary()
+
+  const pageCount = pdf.getNumberOfPages()
+  for (let page = 1; page <= pageCount; page += 1) {
+    pdf.setPage(page)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(8)
+    pdf.setTextColor(...colors.muted)
+    pdf.setDrawColor(...colors.border)
+    pdf.line(margin, pageHeight - 39, pageWidth - margin, pageHeight - 39)
+    pdf.text('AMFO  |  FREIGHT QUOTATION', margin, pageHeight - 24)
+    pdf.text(`${quote.id}  |  Page ${page} of ${pageCount}`, pageWidth - margin, pageHeight - 24, { align: 'right' })
+  }
+
+  const filename = String(quote.id || 'quotation').replace(/[^\w-]/g, '_')
+  pdf.save(`${filename}.pdf`)
+}
+
+function quoteFromApi(quote) {
+  const createdAt = new Date(`${quote.created_at.replace(' ', 'T')}Z`)
+  const isValid = !Number.isNaN(createdAt.getTime())
+
+  const dayOfWeek = isValid
+    ? createdAt.toLocaleDateString(undefined, { weekday: 'long' })
+    : ''
+  const dateFormatted = isValid
+    ? createdAt.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+    : quote.created_at.split(' ')[0]
+
+  const transitDays = quote.transit_days
+  const etaDate = isValid ? new Date(createdAt.getTime() + transitDays * 24 * 60 * 60 * 1000) : null
+  const etaDayOfWeek = etaDate ? etaDate.toLocaleDateString(undefined, { weekday: 'long' }) : ''
+  const etaDateFormatted = etaDate ? etaDate.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''
+  const totalQuotation = quote.total_quotation_usd
+  const amount = totalQuotation == null
+    ? 'Pricing unavailable'
+    : formatUsd(totalQuotation)
+
+  return {
+    rawId: quote.id,
+    id: quote.quote_number,
+    company: quote.customer_name,
+    customerEmail: quote.customer_email || '',
+    routeId: quote.route_id,
+    route: `${quote.origin} → ${quote.destination}`,
+    origin: quote.origin,
+    destination: quote.destination,
+    originPort: quote.origin_port,
+    destinationPort: quote.destination_port,
+    cargo: quote.cargo_type,
+    containers: quote.containers,
+    baseRate: quote.base_freight_usd_per_container,
+    sellingRate: quote.selling_price_per_container_usd,
+    pricing: quote.pricing,
+    margin: quote.margin,
+    totalCost: quote.total_cost_usd,
+    totalProfit: quote.total_profit_usd,
+    totalQuotation,
+    pricingError: quote.pricing_error,
+    date: dateFormatted,
+    dayOfWeek: dayOfWeek,
+    transitDays: transitDays,
+    distanceNm: quote.distance_nm,
+    carrier: quote.carrier || 'Not provided',
+    transshipments: quote.transshipments,
+    viaPorts: quote.via_ports || [],
+    serviceFrequency: quote.service_frequency || 'Not provided',
+    scheduleReliability: quote.schedule_reliability_pct,
+    estimatedCo2: quote.estimated_co2_kg_per_container,
+    etaDate: etaDateFormatted,
+    etaDayOfWeek: etaDayOfWeek,
+    etaFull: etaDate ? `${etaDayOfWeek}, ${etaDateFormatted}` : 'Estimated in transit',
+    amount,
+    status: quote.status,
+    shipmentStatus: quote.shipment_status || 'Not booked',
+    shipmentUpdatedAt: quote.shipment_status_updated_at
+      ? new Date(`${quote.shipment_status_updated_at.replace(' ', 'T')}Z`).toLocaleDateString()
+      : '',
+  }
+}
+
+function PricingBreakdown({ quote }) {
+  if (!quote.pricing || !quote.margin) {
+    return (
+      <details className="pricing-breakdown">
+        <summary>Pricing breakdown unavailable</summary>
+        <p>{quote.pricingError || quote.pricing_error || 'Pricing data is unavailable for this route.'}</p>
+      </details>
+    )
+  }
+
+  const totalCost = quote.totalCost ?? quote.total_cost_usd
+  const totalProfit = quote.totalProfit ?? quote.total_profit_usd
+  const totalQuotation = quote.totalQuotation ?? quote.total_quotation_usd
+  const rows = [
+    ['Base freight / container', formatUsd(quote.pricing.base_freight_usd)],
+    ['Fuel surcharge / container', formatUsd(quote.pricing.fuel_surcharge_usd)],
+    ['Port charge / container', formatUsd(quote.pricing.port_charge_usd)],
+    ['Risk surcharge / container', formatUsd(quote.pricing.risk_surcharge_usd)],
+    ['Operating cost / container', formatUsd(quote.pricing.operating_cost_usd)],
+    ['Demand factor', quote.pricing.demand_factor.toFixed(2)],
+    ['Demand-adjusted cost / container', formatUsd(quote.pricing.demand_adjusted_cost_usd)],
+    ['Selling price / container', formatUsd(quote.margin.selling_price_per_container_usd)],
+    ['Total cost', formatUsd(totalCost)],
+  ]
+  if (totalProfit != null) rows.push(['Total profit', formatUsd(totalProfit)])
+  rows.push(['Final quotation', formatUsd(totalQuotation)])
+
+  return (
+    <details className="pricing-breakdown">
+      <summary>View pricing breakdown</summary>
+      <dl className="pricing-breakdown-list">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  )
+}
+
+function Icon({ name, size = 18 }) {
+  const paths = {
+    grid: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
+    file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8',
+    download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+    ship: 'M3 17h18l-2.2 4H5.2L3 17ZM5 17V9l7-5 7 5v8M9 10h.01M15 10h.01M2 21c1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0',
+    users: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 8v6M23 11h-6',
+    settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.9.3l-.2.1h-3.2l-.1-.2a1.7 1.7 0 0 0-1.7-1l-.2.1-2.8-1.6.1-.2a1.7 1.7 0 0 0-.3-1.9l-.1-.2v-3.2l.2-.1a1.7 1.7 0 0 0 1-1.7l-.1-.2 1.6-2.8.2.1a1.7 1.7 0 0 0 1.9-.3l.2-.1h3.2l.1.2a1.7 1.7 0 0 0 1.7 1l.2-.1 2.8 1.6-.1.2a1.7 1.7 0 0 0 .3 1.9l.1.2v3.2z',
+    search: 'm20 20-4.4-4.4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z',
+    bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4',
+    arrow: 'M5 12h14M13 6l6 6-6 6',
+    chevron: 'm9 18 6-6-6-6',
+    eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z',
+    eyeOff: 'm3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a14 14 0 0 1-3 3.8M6.2 6.2C3.5 8 2 12 2 12s3.5 7 10 7a10.5 10.5 0 0 0 3.1-.5',
+    plus: 'M12 5v14M5 12h14',
+    close: 'M18 6 6 18M6 6l12 12',
+    check: 'm5 12 4 4L19 6',
+    clock: 'M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+    logout: 'M10 17l5-5-5-5M15 12H3M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7',
+    trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6',
+    compass: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm4.24-14.24-2.83 7.07-7.07 2.83 2.83-7.07 7.07-2.83Z',
+    refresh: 'M20 7v5h-5M4 17v-5h5m10.5-2A7.5 7.5 0 0 0 6.2 6.2L4 8m16 8-2.2 1.8A7.5 7.5 0 0 1 4.5 14',
+  }
+
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={paths[name]} />
+    </svg>
+  )
+}
+
+function Brand({ inverse = false }) {
+  return (
+    <div className={`brand${inverse ? ' brand-inverse' : ''}`}>
+      <span className="brand-mark" aria-hidden="true"><Icon name="ship" size={21} /></span>
+      <span className="brand-name">AMFO<span>.</span></span>
+    </div>
+  )
+}
+
+function CaptchaField({
+  challenge,
+  answer,
+  error,
+  isLoading,
+  onAnswerChange,
+  onRefresh,
+  idPrefix,
+}) {
+  const inputId = `${idPrefix}-captcha-answer`
+  return (
+    <fieldset className="captcha-field">
+      <legend>CAPTCHA security check</legend>
+      <div className="captcha-question-row">
+        <strong>{challenge?.question || (isLoading ? 'Loading challenge…' : 'Challenge unavailable')}</strong>
+        <button type="button" onClick={onRefresh} disabled={isLoading}>New question</button>
+      </div>
+      <label htmlFor={inputId}>Your answer</label>
+      <input
+        id={inputId}
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        maxLength="10"
+        placeholder="Enter the answer"
+        value={answer}
+        onChange={(event) => onAnswerChange(event.target.value)}
+        disabled={!challenge || isLoading}
+        required
+      />
+      {error && <small className="captcha-error" role="alert">{error}</small>}
+    </fieldset>
+  )
+}
+
+function Login({ onLogin, initialError }) {
+  const [accountMode, setAccountMode] = useState('login')
+  const [email, setEmail] = useState('')
+  const [fullName, setFullName] = useState('')
+  const [profile, setProfile] = useState({
+    pronouns: '',
+    organization: '',
+    phone: '',
+    country: '',
+    state: '',
+    address: '',
+    pincode: '',
+  })
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [resetOtp, setResetOtp] = useState('')
+  const [resetToken, setResetToken] = useState('')
+  const [captcha, setCaptcha] = useState(null)
+  const [captchaAnswer, setCaptchaAnswer] = useState('')
+  const [captchaError, setCaptchaError] = useState('')
+  const [isLoadingCaptcha, setIsLoadingCaptcha] = useState(true)
+  const [showPassword, setShowPassword] = useState(false)
+  const [message, setMessage] = useState(initialError || '')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  async function refreshCaptcha() {
+    setCaptcha(null)
+    setCaptchaAnswer('')
+    setCaptchaError('')
+    setIsLoadingCaptcha(true)
+    try {
+      setCaptcha(await requestCaptchaChallenge())
+    } catch (error) {
+      setCaptchaError(error.message)
+    } finally {
+      setIsLoadingCaptcha(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    requestCaptchaChallenge()
+      .then((challenge) => { if (active) setCaptcha(challenge) })
+      .catch((error) => { if (active) setCaptchaError(error.message) })
+      .finally(() => { if (active) setIsLoadingCaptcha(false) })
+    return () => { active = false }
+  }, [])
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    const isVerifyOtp = accountMode === 'verify-otp'
+    const isReset = accountMode === 'reset'
+    const needsCaptcha = isLogin || isRegister || isForgot
+
+    if (['login', 'register', 'forgot'].includes(accountMode) && !email.trim()) {
+      setMessage('Enter your email address.')
+      return
+    }
+    if (accountMode === 'register' && !fullName.trim()) {
+      setMessage('Enter your name.')
+      return
+    }
+    if (['register', 'reset'].includes(accountMode) && password.length < 12) {
+      setMessage('Choose a password with at least 12 characters.')
+      return
+    }
+    if (isReset && password !== confirmPassword) {
+      setMessage('The passwords do not match.')
+      return
+    }
+    if (isVerifyOtp && !/^\d{6}$/.test(resetOtp)) {
+      setMessage('Enter the six-digit code sent to your email.')
+      return
+    }
+    if (accountMode === 'login' && !password) {
+      setMessage('Enter your password to continue.')
+      return
+    }
+    if (needsCaptcha && (!captcha || !captchaAnswer.trim())) {
+      setMessage('Complete the CAPTCHA challenge to continue.')
+      return
+    }
+
+    setIsSubmitting(true)
+    setMessage('')
+    try {
+      if (accountMode === 'forgot') {
+        const result = await apiRequest('/api/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: email.trim(),
+            captcha_challenge_id: captcha.challenge_id,
+            captcha_answer: captchaAnswer.trim(),
+          }),
+        })
+        setAccountMode('verify-otp')
+        setMessage(result.message)
+      } else if (isVerifyOtp) {
+        const result = await apiRequest('/api/auth/verify-reset-otp', {
+          method: 'POST',
+          body: JSON.stringify({ email: email.trim(), otp: resetOtp }),
+        })
+        setResetToken(result.token)
+        setAccountMode('reset')
+        setMessage('Code verified. Choose a new password.')
+      } else if (isReset) {
+        const result = await apiRequest('/api/auth/reset-password', {
+          method: 'POST',
+          body: JSON.stringify({ token: resetToken, password }),
+        })
+        setPassword('')
+        setConfirmPassword('')
+        setResetOtp('')
+        setResetToken('')
+        setAccountMode('login')
+        setMessage(result.message)
+      } else {
+        const registering = accountMode === 'register'
+        const result = await apiRequest(registering ? '/api/auth/register' : '/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify(registering
+            ? {
+                full_name: fullName.trim(),
+                email: email.trim(),
+                password,
+                ...profile,
+                captcha_challenge_id: captcha.challenge_id,
+                captcha_answer: captchaAnswer.trim(),
+              }
+            : {
+                email: email.trim(),
+                password,
+                captcha_challenge_id: captcha.challenge_id,
+                captcha_answer: captchaAnswer.trim(),
+              }),
+        })
+        onLogin(result.user)
+      }
+    } catch (error) {
+      setMessage(error.status === 401 ? 'Invalid email or password.' : error.message)
+    } finally {
+      setIsSubmitting(false)
+      if (needsCaptcha) refreshCaptcha()
+    }
+  }
+
+  function switchAccountMode() {
+    if (accountMode === 'login') {
+      setAccountMode('register')
+    } else {
+      window.history.replaceState(null, '', window.location.pathname)
+      setAccountMode('login')
+      setResetOtp('')
+      setResetToken('')
+    }
+    setMessage('')
+  }
+
+  const isLogin = accountMode === 'login'
+  const isRegister = accountMode === 'register'
+  const isForgot = accountMode === 'forgot'
+  const isVerifyOtp = accountMode === 'verify-otp'
+  const isReset = accountMode === 'reset'
+  const showEmail = isLogin || isRegister || isForgot || isVerifyOtp
+  return (
+    <main className="login-page">
+      <section className="login-story" aria-label="AMFO platform">
+        <div className="story-grid" aria-hidden="true" />
+        <div className="story-glow" aria-hidden="true" />
+        <header className="login-brand"><Brand inverse /></header>
+        <div className="story-copy">
+          <div className="eyebrow"><span className="live-dot" /> THE FUTURE OF FREIGHT</div>
+          <h1>Move your<br />business <em>forward.</em></h1>
+          <p>One clear view of every route, every quote, and every opportunity across your ocean freight network.</p>
+        </div>
+        <div className="ocean-graphic" aria-hidden="true">
+          <div className="ocean-orbit orbit-one" />
+          <div className="ocean-orbit orbit-two" />
+          <div className="ocean-orbit orbit-three" />
+          <div className="ocean-route"><span /><span /><span /></div>
+          <div className="ocean-pin pin-start"><i /></div>
+          <div className="ocean-pin pin-end"><i /></div>
+          <div className="ocean-caption"><span>CHENNAI</span><span>ROTTERDAM</span></div>
+          <div className="ocean-coordinate">13° 04′ N&nbsp; / &nbsp;80° 17′ E</div>
+        </div>
+        <footer className="story-footer"><span>BUILT FOR WHAT'S NEXT</span><span>GLOBAL REACH. LOCAL INTELLIGENCE.</span></footer>
+      </section>
+
+      <section className="login-panel">
+        <div className="login-topnote">
+          <span>{isLogin ? 'New to AMFO?' : isRegister ? 'Already a member?' : 'Remember your password?'}</span>
+          <button className="signup-switch" type="button" onClick={switchAccountMode}>
+            {isLogin ? 'Create account' : isRegister ? 'Sign in' : 'Back to sign in'}
+          </button>
+        </div>
+        <div className="login-form-wrap">
+          <div className="login-form-kicker-row">
+            <div className="form-kicker">{isRegister ? 'GET STARTED' : (isForgot || isVerifyOtp || isReset) ? 'RESET PASSWORD' : 'WELCOME BACK'}</div>
+            <span className="secure-label"><span /> SECURE PORTAL</span>
+          </div>
+          <h2>{isRegister ? 'Create your account' : (isForgot || isVerifyOtp || isReset) ? 'Reset your password' : 'Sign in to AMFO'}</h2>
+          <p className="login-subtitle">{isRegister
+            ? 'Create a customer account to explore routes and request freight quotes.'
+            : isForgot
+              ? "Enter your email and we'll send a six-digit code."
+              : isVerifyOtp
+                ? 'Enter the six-digit code sent to your email.'
+                : isReset
+                  ? 'Choose a new password to finish resetting your account.'
+              : 'Your freight operations, all in one place.'}</p>
+          <form className="login-form" onSubmit={handleSubmit} noValidate>
+            {isRegister && <>
+              <label htmlFor="full-name">Full name</label>
+              <div className="input-wrap"><input id="full-name" autoComplete="name" placeholder="Your name" value={fullName} onChange={(event) => { setFullName(event.target.value); setMessage('') }} /></div>
+              <label htmlFor="signup-pronouns">Pronouns (optional)</label>
+              <select id="signup-pronouns" className="account-pronouns" value={profile.pronouns} onChange={(event) => setProfile((current) => ({ ...current, pronouns: event.target.value }))}>
+                <option value="">Select pronouns</option>
+                <option value="He/Him">He/Him</option>
+                <option value="She/Her">She/Her</option>
+                <option value="They/Them">They/Them</option>
+                <option value="Prefer not to say">Prefer not to say</option>
+              </select>
+              <div className="account-grid">
+                <div><label htmlFor="organization">Organization</label><div className="input-wrap"><input id="organization" autoComplete="organization" placeholder="Company or organization" value={profile.organization} onChange={(event) => setProfile((current) => ({ ...current, organization: event.target.value }))} /></div></div>
+                <div><label htmlFor="phone">Phone</label><div className="input-wrap"><input id="phone" type="tel" autoComplete="tel" placeholder="+1 555 0100" value={profile.phone} onChange={(event) => setProfile((current) => ({ ...current, phone: event.target.value }))} /></div></div>
+                <div><label htmlFor="country">Country</label><div className="input-wrap"><input id="country" autoComplete="country-name" placeholder="Country" value={profile.country} onChange={(event) => setProfile((current) => ({ ...current, country: event.target.value }))} /></div></div>
+                <div><label htmlFor="state">State / province</label><div className="input-wrap"><input id="state" autoComplete="address-level1" placeholder="State or province" value={profile.state} onChange={(event) => setProfile((current) => ({ ...current, state: event.target.value }))} /></div></div>
+                <div><label htmlFor="pincode">Postal / ZIP code</label><div className="input-wrap"><input id="pincode" autoComplete="postal-code" placeholder="Postal code" value={profile.pincode} onChange={(event) => setProfile((current) => ({ ...current, pincode: event.target.value }))} /></div></div>
+              </div>
+              <label htmlFor="address">Address</label>
+              <div className="input-wrap"><input id="address" autoComplete="street-address" placeholder="Street address" value={profile.address} onChange={(event) => setProfile((current) => ({ ...current, address: event.target.value }))} /></div>
+            </>}
+            {showEmail && <>
+              <label htmlFor="email">Work email</label>
+              <div className="input-wrap">
+                <input id="email" type="email" autoComplete="email" placeholder="you@company.com" value={email} onChange={(event) => { setEmail(event.target.value); setMessage('') }} />
+              </div>
+            </>}
+            {isVerifyOtp && <>
+              <label htmlFor="reset-otp">One-time code</label>
+              <div className="input-wrap">
+                <input id="reset-otp" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength="6" placeholder="Enter your six-digit code" value={resetOtp} onChange={(event) => { setResetOtp(event.target.value.replace(/\D/g, '')); setMessage('') }} />
+              </div>
+            </>}
+            {isReset && <>
+              <label htmlFor="password">New password (at least 12 characters)</label>
+              <div className="input-wrap password-wrap">
+                <input id="password" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Enter a new password" value={password} onChange={(event) => { setPassword(event.target.value); setMessage('') }} />
+                <button className="show-password" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((current) => !current)}><Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} /></button>
+              </div>
+              <label htmlFor="confirm-password">Confirm new password</label>
+              <div className="input-wrap password-wrap">
+                <input id="confirm-password" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Enter the new password again" value={confirmPassword} onChange={(event) => { setConfirmPassword(event.target.value); setMessage('') }} />
+              </div>
+            </>}
+            {(isLogin || isRegister) && <>
+              {isLogin
+                ? <div className="password-label">
+                  <label htmlFor="password">Password</label>
+                  <button className="text-button" type="button" onClick={() => { setAccountMode('forgot'); setPassword(''); setConfirmPassword(''); setResetOtp(''); setResetToken(''); setMessage('') }}>Forgot password?</button>
+                </div>
+                : <label htmlFor="password">Password (at least 12 characters)</label>}
+              <div className="input-wrap password-wrap">
+                <input id="password" type={showPassword ? 'text' : 'password'} autoComplete={isRegister ? 'new-password' : 'current-password'} placeholder="Enter your password" value={password} onChange={(event) => { setPassword(event.target.value); setMessage('') }} />
+                <button className="show-password" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((current) => !current)}><Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} /></button>
+              </div>
+            </>}
+            {(isLogin || isRegister || isForgot) && <CaptchaField
+              challenge={captcha}
+              answer={captchaAnswer}
+              error={captchaError}
+              isLoading={isLoadingCaptcha}
+              onAnswerChange={setCaptchaAnswer}
+              onRefresh={refreshCaptcha}
+            />}
+            {message && <p className="form-message" role="status">{message}</p>}
+            {isLogin && <p className="session-note">For security, sign-in expires after 12 hours.</p>}
+            <button className="sign-in-button" type="submit" disabled={isSubmitting || ((isLogin || isRegister || isForgot) && !captcha)}>
+              {isSubmitting
+                ? isRegister ? 'Creating account…' : isForgot ? 'Sending code…' : isVerifyOtp ? 'Verifying code…' : isReset ? 'Updating password…' : 'Signing in…'
+                : isRegister ? 'Create account' : isForgot ? 'Send code' : isVerifyOtp ? 'Verify code' : isReset ? 'Update password' : 'Sign in'}
+              <Icon name="arrow" size={18} />
+            </button>
+          </form>
+          {(isLogin || isRegister) && <div className="demo-notice"><span className="notice-icon"><Icon name="check" size={14} /></span><span><strong>Account access</strong> — the same sign-in works for customer and administrator accounts.</span></div>}
+        </div>
+        <footer className="login-legal"><span>© 2026 AMFO</span><span>Privacy</span><span>Terms</span><span className="help-link">Need help? <a href="mailto:support@amfo.example">Contact support</a></span></footer>
+      </section>
+    </main>
+  )
+}
+
+function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClose, onSubmit }) {
+  const [form, setForm] = useState({
+    customer_user_id: '',
+    route_id: defaultRouteId,
+    cargo_type: '',
+    containers: '1',
+  })
+  const [formError, setFormError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const selectedRoute = routes.find((route) => route.route_id === form.route_id)
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (!form.route_id || !form.cargo_type.trim() || Number(form.containers) < 1) {
+      setFormError('Choose a route and enter the cargo and container details.')
+      return
+    }
+    if (customers && !form.customer_user_id) {
+      setFormError('Select a customer account.')
+      return
+    }
+    if (selectedRoute?.pricing_status === 'not_found') {
+      setFormError('Pricing data is unavailable for the selected route.')
+      return
+    }
+    setIsSubmitting(true)
+    setFormError('')
+    try {
+      await onSubmit({
+        ...form,
+        cargo_type: form.cargo_type.trim(),
+        containers: Number(form.containers),
+      })
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="quote-modal" role="dialog" aria-modal="true" aria-labelledby="quote-modal-title">
+        <div className="modal-heading">
+          <div><div className="form-kicker">NEW REQUEST</div><h2 id="quote-modal-title">{customers ? 'Create a quotation' : 'Request a quotation'}</h2></div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          {customers && <>
+            <label htmlFor="quote-customer">Customer account</label>
+            <select id="quote-customer" autoFocus value={form.customer_user_id} onChange={(event) => setForm((current) => ({ ...current, customer_user_id: event.target.value }))}>
+              <option value="">Select a customer account</option>
+              {customers.map((customer) => <option key={customer.id} value={customer.id}>
+                {customer.full_name || customer.email} ({customer.email})
+              </option>)}
+            </select>
+            {!customers.length && <p className="form-message">Create a customer account before creating a quotation.</p>}
+          </>}
+          <label htmlFor="quote-route">Shipping route</label>
+          <select id="quote-route" value={form.route_id} onChange={(event) => setForm((current) => ({ ...current, route_id: event.target.value }))}>
+            <option value="">Select a route</option>
+            {routes.map((route) => <option key={route.route_id} value={route.route_id} disabled={route.pricing_status === 'not_found'}>
+              {route.origin} → {route.destination} · {route.transit_days} days
+              {route.pricing_status === 'success'
+                ? ` · ${formatUsd(route.selling_price_per_container_usd)}/container`
+                : ' · Pricing unavailable'}
+            </option>)}
+          </select>
+          <label htmlFor="quote-cargo">Cargo type</label>
+          <input id="quote-cargo" placeholder="e.g. Electronics" value={form.cargo_type} onChange={(event) => setForm((current) => ({ ...current, cargo_type: event.target.value }))} />
+          <label htmlFor="quote-containers">40 ft containers</label>
+          <input id="quote-containers" type="number" min="1" max="500" value={form.containers} onChange={(event) => setForm((current) => ({ ...current, containers: event.target.value }))} />
+          {formError && <p className="form-message" role="alert">{formError}</p>}
+          <div className="modal-actions"><button className="cancel-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={isSubmitting || !routes.length || (customers && !customers.length) || selectedRoute?.pricing_status === 'not_found'}>{isSubmitting ? 'Submitting…' : 'Submit request'} <Icon name="arrow" size={16} /></button></div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+function AccountDialog({ onClose, onSubmit }) {
+  const [account, setAccount] = useState({
+    full_name: '', pronouns: '', organization: '', email: '', password: '',
+    phone: '', country: '', state: '', address: '', pincode: '',
+  })
+  const [captcha, setCaptcha] = useState(null)
+  const [captchaAnswer, setCaptchaAnswer] = useState('')
+  const [captchaError, setCaptchaError] = useState('')
+  const [isLoadingCaptcha, setIsLoadingCaptcha] = useState(true)
+  const [formError, setFormError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  async function refreshCaptcha() {
+    setCaptcha(null)
+    setCaptchaAnswer('')
+    setCaptchaError('')
+    setIsLoadingCaptcha(true)
+    try {
+      setCaptcha(await requestCaptchaChallenge())
+    } catch (error) {
+      setCaptchaError(error.message)
+    } finally {
+      setIsLoadingCaptcha(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    requestCaptchaChallenge()
+      .then((challenge) => { if (active) setCaptcha(challenge) })
+      .catch((error) => { if (active) setCaptchaError(error.message) })
+      .finally(() => { if (active) setIsLoadingCaptcha(false) })
+    return () => { active = false }
+  }, [])
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (account.password.length < 12) {
+      setFormError('Choose a password with at least 12 characters.')
+      return
+    }
+    if (!captcha || !captchaAnswer.trim()) {
+      setFormError('Complete the CAPTCHA challenge to continue.')
+      return
+    }
+    setIsSubmitting(true)
+    setFormError('')
+    try {
+      await onSubmit({
+        ...account,
+        captcha_challenge_id: captcha.challenge_id,
+        captcha_answer: captchaAnswer.trim(),
+      })
+    } catch (error) {
+      setFormError(error.message)
+      refreshCaptcha()
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="quote-modal" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+        <div className="modal-heading">
+          <div><div className="form-kicker">CUSTOMER ACCESS</div><h2 id="account-modal-title">Create an account</h2></div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          <label htmlFor="account-name">Full name</label>
+          <input id="account-name" autoFocus placeholder="Customer name" value={account.full_name} onChange={(event) => setAccount((current) => ({ ...current, full_name: event.target.value }))} required />
+          <label htmlFor="account-pronouns">Pronouns (optional)</label>
+          <select id="account-pronouns" value={account.pronouns} onChange={(event) => setAccount((current) => ({ ...current, pronouns: event.target.value }))}>
+            <option value="">Select pronouns</option>
+            <option value="He/Him">He/Him</option>
+            <option value="She/Her">She/Her</option>
+            <option value="They/Them">They/Them</option>
+            <option value="Prefer not to say">Prefer not to say</option>
+          </select>
+          <div className="account-dialog-grid">
+            <div><label htmlFor="account-organization">Organization</label><input id="account-organization" placeholder="Company name" value={account.organization} onChange={(event) => setAccount((current) => ({ ...current, organization: event.target.value }))} /></div>
+            <div><label htmlFor="account-phone">Phone</label><input id="account-phone" type="tel" placeholder="Phone number" value={account.phone} onChange={(event) => setAccount((current) => ({ ...current, phone: event.target.value }))} /></div>
+            <div><label htmlFor="account-country">Country</label><input id="account-country" placeholder="Country" value={account.country} onChange={(event) => setAccount((current) => ({ ...current, country: event.target.value }))} /></div>
+            <div><label htmlFor="account-state">State / province</label><input id="account-state" placeholder="State or province" value={account.state} onChange={(event) => setAccount((current) => ({ ...current, state: event.target.value }))} /></div>
+            <div><label htmlFor="account-pincode">Postal / ZIP code</label><input id="account-pincode" placeholder="Postal code" value={account.pincode} onChange={(event) => setAccount((current) => ({ ...current, pincode: event.target.value }))} /></div>
+          </div>
+          <label htmlFor="account-address">Address</label>
+          <input id="account-address" placeholder="Street address" value={account.address} onChange={(event) => setAccount((current) => ({ ...current, address: event.target.value }))} />
+          <label htmlFor="account-email">Email</label>
+          <input id="account-email" type="email" placeholder="customer@company.com" value={account.email} onChange={(event) => setAccount((current) => ({ ...current, email: event.target.value }))} required />
+          <label htmlFor="account-password">Temporary password (12+ characters)</label>
+          <input id="account-password" type="password" autoComplete="new-password" value={account.password} onChange={(event) => setAccount((current) => ({ ...current, password: event.target.value }))} required minLength="12" />
+          <CaptchaField
+            idPrefix="account"
+            challenge={captcha}
+            answer={captchaAnswer}
+            error={captchaError}
+            isLoading={isLoadingCaptcha}
+            onAnswerChange={setCaptchaAnswer}
+            onRefresh={refreshCaptcha}
+          />
+          {formError && <p className="form-message" role="alert">{formError}</p>}
+          <div className="modal-actions"><button className="cancel-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={isSubmitting || !captcha}>{isSubmitting ? 'Creating…' : 'Create customer account'} <Icon name="arrow" size={16} /></button></div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+function ProfileEditor({ user, onClose, onSave }) {
+  const [profile, setProfile] = useState({
+    full_name: user.full_name || '',
+    pronouns: user.pronouns || '',
+    organization: user.organization || '',
+    designation: user.designation || '',
+    phone: user.phone || '',
+    country: user.country || '',
+    state: user.state || '',
+    address: user.address || '',
+    pincode: user.pincode || '',
+  })
+  const [formError, setFormError] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (profile.full_name.trim().length < 2) {
+      setFormError('Enter your full name.')
+      return
+    }
+    setIsSaving(true)
+    setFormError('')
+    try {
+      await onSave(profile)
+      onClose()
+    } catch (error) {
+      setFormError(error.message)
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const fields = [
+    ['full_name', 'Full name', 'Your full name'],
+    ['organization', 'Organization', 'Company or organization'],
+    ['designation', 'Designation', 'Job title'],
+    ['phone', 'Phone', 'Phone number'],
+    ['country', 'Country', 'Country'],
+    ['state', 'State / province', 'State or province'],
+    ['pincode', 'Postal / ZIP code', 'Postal code'],
+  ]
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="quote-modal profile-editor-modal" role="dialog" aria-modal="true" aria-labelledby="profile-editor-title">
+        <div className="modal-heading">
+          <div><div className="form-kicker">ACCOUNT SETTINGS</div><h2 id="profile-editor-title">Edit profile</h2></div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          <label htmlFor="profile-pronouns">Pronouns</label>
+          <select id="profile-pronouns" value={profile.pronouns} onChange={(event) => setProfile((current) => ({ ...current, pronouns: event.target.value }))}>
+            <option value="">Prefer not to say</option>
+            <option value="He/Him">He/Him</option>
+            <option value="She/Her">She/Her</option>
+            <option value="They/Them">They/Them</option>
+            <option value="Prefer not to say">Prefer not to say</option>
+          </select>
+          <div className="profile-editor-grid">
+            {fields.map(([name, label, placeholder]) => (
+              <div key={name}>
+                <label htmlFor={`profile-${name}`}>{label}</label>
+                <input
+                  id={`profile-${name}`}
+                  type={name === 'phone' ? 'tel' : 'text'}
+                  autoComplete={name === 'full_name' ? 'name' : name === 'phone' ? 'tel' : undefined}
+                  value={profile[name]}
+                  placeholder={placeholder}
+                  onChange={(event) => setProfile((current) => ({ ...current, [name]: event.target.value }))}
+                />
+              </div>
+            ))}
+          </div>
+          <label htmlFor="profile-address">Address</label>
+          <textarea
+            id="profile-address"
+            autoComplete="street-address"
+            value={profile.address}
+            placeholder="Street address"
+            onChange={(event) => setProfile((current) => ({ ...current, address: event.target.value }))}
+          />
+          {formError && <p className="form-message" role="alert">{formError}</p>}
+          <div className="modal-actions"><button className="cancel-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : 'Save profile'} <Icon name="check" size={16} /></button></div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
+  const [isUpdating, setIsUpdating] = useState(false)
+  const [error, setError] = useState('')
+  const [currentStatus, setCurrentStatus] = useState(quote.status)
+
+  async function handleStatusChange(newStatus) {
+    setIsUpdating(true)
+    setError('')
+    try {
+      await onUpdateStatus(quote.rawId, newStatus)
+      setCurrentStatus(newStatus)
+    } catch (err) {
+      setError(err.message || 'Failed to update status.')
+    } finally {
+      setIsUpdating(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <section className="quote-modal quote-verify-modal" role="dialog" aria-modal="true" aria-labelledby="verify-modal-title">
+        <div className="modal-heading">
+          <div>
+            <div className="form-kicker">VERIFICATION & DETAILS</div>
+            <h2 id="verify-modal-title">Quotation {quote.id}</h2>
+          </div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+
+        <div className="verify-details-grid">
+          <div className="verify-block">
+            <span className="verify-label">Submission Date & Time</span>
+            <div className="verify-val-row">
+              <Icon name="clock" size={14} />
+              <strong>{quote.date}</strong>
+            </div>
+            <small className="verify-sub">{quote.dayOfWeek}, {quote.date}</small>
+          </div>
+
+          <div className="verify-block">
+            <span className="verify-label">Customer</span>
+            <strong>{quote.company}</strong>
+            {quote.customerEmail && <small className="verify-sub">{quote.customerEmail}</small>}
+          </div>
+
+          <div className="verify-block">
+            <span className="verify-label">Shipping Route</span>
+            <strong>{quote.route}</strong>
+            <small className="verify-sub">{quote.originPort} → {quote.destinationPort}</small>
+          </div>
+
+          <div className="verify-block">
+            <span className="verify-label">Cargo & Containers</span>
+            <strong>{quote.cargo}</strong>
+            <small className="verify-sub">{quote.containers} × 40ft Container{quote.containers > 1 ? 's' : ''}</small>
+          </div>
+
+          <div className="verify-block">
+            <span className="verify-label">Estimated Quotation</span>
+            <strong className="verify-price">{quote.amount}</strong>
+            {quote.sellingRate != null && <small className="verify-sub">${quote.sellingRate.toFixed(2)} selling / container</small>}
+            {quote.baseRate != null && <small className="verify-sub">Base freight: ${quote.baseRate.toLocaleString()} / container</small>}
+            {quote.pricingError && <small className="verify-sub">{quote.pricingError}</small>}
+          </div>
+
+          <div className="verify-block">
+            <span className="verify-label">Current Verification Status</span>
+            <span className={`status-pill status-${currentStatus.toLowerCase().replace(/\s+/g, '-')}`}>
+              <i />{currentStatus}
+            </span>
+          </div>
+        </div>
+
+        <PricingBreakdown quote={quote} />
+
+        <div className="verify-action-section">
+          <span className="verify-action-title">Verify & Update Status:</span>
+          {error && <p className="form-message" role="alert">{error}</p>}
+          <div className="verify-status-buttons">
+            <button
+              type="button"
+              className={`verify-btn btn-approve ${currentStatus === 'Approved' ? 'active' : ''}`}
+              disabled={isUpdating || currentStatus === 'Approved'}
+              onClick={() => handleStatusChange('Approved')}
+            >
+              <Icon name="check" size={14} /> Approve
+            </button>
+            <button
+              type="button"
+              className={`verify-btn btn-verified ${currentStatus === 'Verified' ? 'active' : ''}`}
+              disabled={isUpdating || currentStatus === 'Verified'}
+              onClick={() => handleStatusChange('Verified')}
+            >
+              <Icon name="check" size={14} /> Verify
+            </button>
+            <button
+              type="button"
+              className={`verify-btn btn-review ${currentStatus === 'In Review' ? 'active' : ''}`}
+              disabled={isUpdating || currentStatus === 'In Review'}
+              onClick={() => handleStatusChange('In Review')}
+            >
+              <Icon name="clock" size={14} /> In Review
+            </button>
+            <button
+              type="button"
+              className={`verify-btn btn-pending ${currentStatus === 'Pending' ? 'active' : ''}`}
+              disabled={isUpdating || currentStatus === 'Pending'}
+              onClick={() => handleStatusChange('Pending')}
+            >
+              Pending
+            </button>
+            <button
+              type="button"
+              className={`verify-btn btn-reject ${currentStatus === 'Rejected' ? 'active' : ''}`}
+              disabled={isUpdating || currentStatus === 'Rejected'}
+              onClick={() => handleStatusChange('Rejected')}
+            >
+              <Icon name="close" size={14} /> Reject
+            </button>
+          </div>
+        </div>
+
+        <div className="modal-actions">
+          <button className="primary-button" type="button" onClick={onClose}>Done</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ShipmentStatusDialog({ quote, onClose, onUpdateStatus }) {
+  const [shipmentStatus, setShipmentStatus] = useState(quote.shipmentStatus)
+  const [error, setError] = useState('')
+  const [isUpdating, setIsUpdating] = useState(false)
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    setIsUpdating(true)
+    setError('')
+    try {
+      await onUpdateStatus(quote.rawId, shipmentStatus)
+    } catch (updateError) {
+      setError(updateError.message)
+      setIsUpdating(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="quote-modal" role="dialog" aria-modal="true" aria-labelledby="shipment-status-title">
+        <div className="modal-heading">
+          <div>
+            <div className="form-kicker">SHIPMENT PROGRESS</div>
+            <h2 id="shipment-status-title">Update {quote.id}</h2>
+          </div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+        <p className="shipment-status-route">{quote.company} · {quote.route}</p>
+        <form onSubmit={handleSubmit}>
+          <label htmlFor="shipment-status">Current shipment milestone</label>
+          <select
+            id="shipment-status"
+            value={shipmentStatus}
+            onChange={(event) => setShipmentStatus(event.target.value)}
+          >
+            {SHIPMENT_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+          </select>
+          <p className="shipment-status-help">This manual update will be visible to the customer in their route tracker.</p>
+          {error && <p className="form-message" role="alert">{error}</p>}
+          <div className="modal-actions">
+            <button className="cancel-button" type="button" onClick={onClose}>Cancel</button>
+            <button className="primary-button" type="submit" disabled={isUpdating || shipmentStatus === quote.shipmentStatus}>
+              {isUpdating ? 'Saving…' : 'Save shipment status'} <Icon name="arrow" size={16} />
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  )
+}
+
+function RouteTrackerModal({ quote, onClose }) {
+  const [departureDate, setDepartureDate] = useState(() => {
+    const today = new Date()
+    return today.toISOString().split('T')[0]
+  })
+
+  const transitDays = quote.transitDays || 15
+  const shipmentMilestoneIndex = SHIPMENT_STATUSES.indexOf(quote.shipmentStatus) - 1
+  const milestoneClass = (index) => (
+    shipmentMilestoneIndex >= index
+      ? 'completed'
+      : shipmentMilestoneIndex + 1 === index
+        ? 'active'
+        : ''
+  )
+  const simulatedArrival = useMemo(() => {
+    try {
+      const dep = new Date(`${departureDate}T00:00:00`)
+      if (Number.isNaN(dep.getTime())) return null
+      const arr = new Date(dep.getTime() + transitDays * 24 * 60 * 60 * 1000)
+      return {
+        depDay: dep.toLocaleDateString(undefined, { weekday: 'long' }),
+        depFormatted: dep.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
+        arrDay: arr.toLocaleDateString(undefined, { weekday: 'long' }),
+        arrFormatted: arr.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }),
+      }
+    } catch {
+      return null
+    }
+  }, [departureDate, transitDays])
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <section className="quote-modal route-tracker-modal" role="dialog" aria-modal="true" aria-labelledby="tracker-modal-title">
+        <div className="modal-heading">
+          <div>
+            <div className="form-kicker">MARITIME ROUTE TRACKER & ETA</div>
+            <h2 id="tracker-modal-title">{quote.id} • {quote.origin} ➔ {quote.destination}</h2>
+          </div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+
+        <div className="tracker-summary-card">
+          <div className="tracker-header-badge">
+            <span className={`status-pill status-${quote.status.toLowerCase().replace(/\s+/g, '-')}`}>
+              <i />{quote.status}
+            </span>
+            <span className="tracker-carrier-pill"><Icon name="ship" size={13} /> {quote.carrier}</span>
+          </div>
+
+          <div className="tracker-shipment-status">
+            <div><span>CURRENT SHIPMENT STATUS</span><strong>{quote.shipmentStatus}</strong></div>
+            <small>{quote.shipmentUpdatedAt ? `Manually updated by AMFO on ${quote.shipmentUpdatedAt}` : 'Shipment has not been booked yet.'}</small>
+          </div>
+
+          <div className="tracker-eta-hero">
+            <div>
+              <span className="tracker-eta-label">ESTIMATED TRANSIT DURATION</span>
+              <strong className="tracker-eta-days">{transitDays} Days</strong>
+              <small className="tracker-eta-sub">Schedule reliability benchmark: {quote.scheduleReliability ?? 'Not provided'}{quote.scheduleReliability == null ? '' : '%'}</small>
+            </div>
+            <div className="tracker-eta-arr">
+              <span className="tracker-eta-label">ESTIMATED ARRIVAL (ETA)</span>
+              <strong className="tracker-arr-day">{quote.etaDayOfWeek || 'Calculated on departure'}</strong>
+              <small className="tracker-arr-date">{quote.etaDate || 'Pending sailing schedule'}</small>
+            </div>
+          </div>
+        </div>
+
+        <div className="tracker-timeline">
+          <div className={`timeline-node ${milestoneClass(0)}`}>
+            <div className="timeline-marker"><Icon name="check" size={12} /></div>
+            <div className="timeline-info">
+              <div className="timeline-top">
+                <strong>Booked</strong>
+              </div>
+              <p>Shipment booking confirmed for {quote.company} • {quote.cargo} ({quote.containers} × 40ft container{quote.containers > 1 ? 's' : ''}).</p>
+            </div>
+          </div>
+
+          <div className={`timeline-node ${milestoneClass(1)}`}>
+            <div className="timeline-marker"><Icon name="compass" size={12} /></div>
+            <div className="timeline-info">
+              <div className="timeline-top">
+                <strong>Departed origin port: {quote.originPort}</strong>
+              </div>
+              <p>Carrier: {quote.carrier} • Departure frequency: {quote.serviceFrequency}</p>
+            </div>
+          </div>
+
+          <div className={`timeline-node ${milestoneClass(2)}`}>
+            <div className="timeline-marker"><Icon name="ship" size={12} /></div>
+            <div className="timeline-info">
+              <div className="timeline-top">
+                <strong>In transit</strong>
+                <span className="timeline-date">{quote.distanceNm.toLocaleString()} nautical miles</span>
+              </div>
+              <p>Transshipments: {quote.transshipments} {quote.transshipments === 1 ? 'stop' : 'stops'} {quote.viaPorts.length ? `(via ${quote.viaPorts.join(', ')})` : quote.transshipments === 0 ? '(direct corridor)' : '(port details not provided)'} • Est. CO₂: {quote.estimatedCo2 == null ? 'Not provided' : `${quote.estimatedCo2} kg/FEU`}</p>
+            </div>
+          </div>
+
+          <div className={`timeline-node ${milestoneClass(3)}`}>
+            <div className="timeline-marker"><Icon name="clock" size={12} /></div>
+            <div className="timeline-info">
+              <div className="timeline-top">
+                <strong>Arrived at destination port: {quote.destinationPort}</strong>
+              </div>
+              <p>Destination: {quote.destination}. Estimated arrival: {quote.etaDayOfWeek}, {quote.etaDate}.</p>
+            </div>
+          </div>
+
+          <div className={`timeline-node ${milestoneClass(4)}`}>
+            <div className="timeline-marker"><Icon name="check" size={12} /></div>
+            <div className="timeline-info">
+              <div className="timeline-top">
+                <strong>Delivered</strong>
+              </div>
+              <p>Delivery completion will be shown after the shipment status is updated.</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="tracker-simulator">
+          <div className="simulator-header">
+            <Icon name="clock" size={14} />
+            <strong>Custom Departure & Arrival Calculator</strong>
+          </div>
+          <div className="simulator-controls">
+            <label htmlFor="sim-dep-date">Simulate Departure Date:</label>
+            <input
+              id="sim-dep-date"
+              type="date"
+              value={departureDate}
+              onChange={(e) => setDepartureDate(e.target.value)}
+            />
+          </div>
+          {simulatedArrival && (
+            <div className="simulator-result">
+              <span>Departs: <strong>{simulatedArrival.depDay}, {simulatedArrival.depFormatted}</strong></span>
+              <Icon name="arrow" size={14} />
+              <span>Arrives: <strong>{simulatedArrival.arrDay}, {simulatedArrival.arrFormatted}</strong> ({transitDays} days transit)</span>
+            </div>
+          )}
+        </div>
+
+        <div className="modal-actions">
+          <button className="primary-button" type="button" onClick={onClose}>Close Tracker</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function CustomerPortal({ user, onLogout, onProfileUpdate }) {
+  const [routes, setRoutes] = useState([])
+  const [quotes, setQuotes] = useState([])
+  const [createdQuoteForPdf, setCreatedQuoteForPdf] = useState(null)
+  const [dataError, setDataError] = useState('')
+  const [showQuoteForm, setShowQuoteForm] = useState(false)
+  const [selectedRouteId, setSelectedRouteId] = useState('')
+  const [originFilter, setOriginFilter] = useState('')
+  const [destinationFilter, setDestinationFilter] = useState('')
+  const [activeRouteId, setActiveRouteId] = useState('')
+  const [quoteQuery, setQuoteQuery] = useState('')
+  const [quoteStatusFilter, setQuoteStatusFilter] = useState('All statuses')
+  const [trackingQuote, setTrackingQuote] = useState(null)
+  const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [activePage, setActivePage] = useState('dashboard')
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+  const [isRefreshing, setIsRefreshing] = useState(false)
+  const displayName = user.full_name || user.email.split('@')[0]
+  const [currentDateTime] = useState(() => new Date())
+  const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
+  const currentDate = currentDateTime.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+
+  const refreshData = useCallback(async () => {
+    setIsRefreshing(true)
+    setDataError('')
+    const results = await Promise.allSettled([
+      apiRequest('/api/routes'),
+      apiRequest('/api/quotations'),
+    ])
+    if (results[0].status === 'fulfilled') {
+      setRoutes(results[0].value.routes)
+    }
+    if (results[1].status === 'fulfilled') {
+      setQuotes(results[1].value.quotations.map(quoteFromApi))
+    }
+    const errors = results
+      .filter((result) => result.status === 'rejected')
+      .map((result) => result.reason.message)
+    if (errors.length) setDataError(errors.join(' '))
+    setIsRefreshing(false)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    Promise.allSettled([
+      apiRequest('/api/routes'),
+      apiRequest('/api/quotations'),
+    ]).then((results) => {
+      if (!active) return
+      if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
+      else setDataError(results[0].reason.message)
+      if (results[1].status === 'fulfilled') {
+        setQuotes(results[1].value.quotations.map(quoteFromApi))
+      } else {
+        setDataError((current) => [current, results[1].reason.message].filter(Boolean).join(' '))
+      }
+    })
+    return () => { active = false }
+  }, [])
+
+  const routeOrigins = useMemo(
+    () => [...new Set(routes.map((route) => route.origin))].sort(),
+    [routes],
+  )
+  const normalizedOriginFilter = originFilter.trim().toLowerCase()
+  const normalizedDestinationFilter = destinationFilter.trim().toLowerCase()
+  const routeDestinations = useMemo(
+    () => [...new Set(routes
+      .filter((route) => !normalizedOriginFilter || route.origin.toLowerCase().includes(normalizedOriginFilter))
+      .map((route) => route.destination))].sort(),
+    [routes, normalizedOriginFilter],
+  )
+  const matchingRoutes = useMemo(
+    () => normalizedOriginFilter && normalizedDestinationFilter
+      ? routes.filter((route) =>
+        route.origin.toLowerCase().includes(normalizedOriginFilter) &&
+        route.destination.toLowerCase().includes(normalizedDestinationFilter)
+      )
+      : [],
+    [routes, normalizedOriginFilter, normalizedDestinationFilter],
+  )
+  const activeRoute = matchingRoutes.find((route) => route.route_id === activeRouteId)
+  const filteredQuotes = useMemo(() => {
+    return quotes.filter((q) => {
+      const matchesText = `${q.id} ${q.route} ${q.cargo} ${q.dayOfWeek} ${q.date}`.toLowerCase().includes(quoteQuery.toLowerCase())
+      return matchesText && (quoteStatusFilter === 'All statuses' || q.status === quoteStatusFilter)
+    })
+  }, [quotes, quoteQuery, quoteStatusFilter])
+
+  function returnToDashboard() {
+    setActivePage('dashboard')
+    setShowQuoteForm(false)
+    setSelectedRouteId('')
+    setOriginFilter('')
+    setDestinationFilter('')
+    setActiveRouteId('')
+    setQuoteQuery('')
+    setQuoteStatusFilter('All statuses')
+    setTrackingQuote(null)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  async function signOut() {
+    setIsLoggingOut(true)
+    setLogoutError('')
+    try {
+      await onLogout()
+    } catch (error) {
+      setLogoutError(error.message)
+    } finally {
+      setIsLoggingOut(false)
+    }
+  }
+
+  async function requestQuote(form) {
+    const result = await apiRequest('/api/quotations', {
+      method: 'POST',
+      body: JSON.stringify({
+        route_id: form.route_id,
+        cargo_type: form.cargo_type,
+        containers: Number(form.containers),
+      }),
+    })
+    const newQuote = quoteFromApi(result)
+    setQuotes((current) => [newQuote, ...current])
+    setCreatedQuoteForPdf(newQuote)
+    setShowQuoteForm(false)
+  }
+
+  return (
+    <main className="customer-shell">
+      <header className="customer-topbar">
+        <div className="customer-brand"><Brand /><span className="customer-portal-label">CUSTOMER PORTAL</span></div>
+        <nav className="customer-nav" aria-label="Customer navigation">
+          <button className={activePage === 'dashboard' ? 'active' : ''} type="button" aria-current={activePage === 'dashboard' ? 'page' : undefined} onClick={returnToDashboard}>Dashboard</button>
+          <button className={activePage === 'profile' ? 'active' : ''} type="button" aria-current={activePage === 'profile' ? 'page' : undefined} onClick={() => { setActivePage('profile'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>My profile</button>
+        </nav>
+        <time className="topbar-date customer-topbar-date" dateTime={currentDateTime.toISOString().split('T')[0]}>
+          <span>{currentDay}, {currentDate}</span>
+        </time>
+        <button className="secondary-button refresh-button" type="button" onClick={refreshData} disabled={isRefreshing}>
+          <Icon name="refresh" size={15} /> {isRefreshing ? 'Refreshing…' : 'Refresh'}
+        </button>
+        <div className="customer-account">
+          <span><strong>{displayName}</strong><small>{user.email}</small></span>
+          <button className="exit-button" type="button" onClick={returnToDashboard} aria-label="Return to customer dashboard" title="Return to customer dashboard">
+            <Icon name="grid" size={16} /><span>Exit</span>
+          </button>
+          <button className="exit-button signout-button" type="button" onClick={signOut} aria-label="Sign out" title="Sign out" disabled={isLoggingOut}>
+            <Icon name="logout" size={16} /><span>{isLoggingOut ? 'Signing out' : 'Sign out'}</span>
+          </button>
+        </div>
+      </header>
+      <div className="customer-content">
+        {activePage === 'dashboard' && <section className="customer-welcome">
+          <div><div className="form-kicker">AMFO CUSTOMER ACCOUNT</div><h1>Welcome, {displayName.split(' ')[0]}</h1><p>Explore shipping lanes, track routes in real time, and manage your freight requests.</p></div>
+          <button className="primary-button" type="button" onClick={() => { setSelectedRouteId(''); setShowQuoteForm(true) }} disabled={!routes.length}><Icon name="plus" size={17} /> Request a quote</button>
+        </section>}
+        {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
+        {dataError && <p className="logout-error" role="alert">{dataError}</p>}
+        {createdQuoteForPdf && <div className="quote-created-notice" role="status">
+          <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
+          <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf)}>
+            <Icon name="download" size={14} /> Download PDF
+          </button>
+          <button type="button" className="dismiss-notice" onClick={() => setCreatedQuoteForPdf(null)}>Dismiss</button>
+        </div>}
+
+        {activePage === 'profile' ? <>
+          <section className="customer-account-card">
+            <span className="customer-account-icon"><Icon name="users" size={20} /></span>
+            <div><span className="customer-card-label">SIGNED IN AS</span><strong>{user.full_name || 'Customer'}</strong><small>{user.email}</small></div>
+            <span className="customer-account-status"><i /> Customer account</span>
+          </section>
+
+          <section className="customer-profile-section">
+            <div className="customer-section-heading"><div><div className="form-kicker">YOUR ACCOUNT</div><h2>Profile details</h2><p>Your contact and delivery information.</p></div><button className="secondary-button profile-edit-button" type="button" onClick={() => setShowProfileEditor(true)}>Edit profile</button></div>
+            <div className="profile-details-grid">
+              <div><span>Organization</span><strong>{user.organization || 'Not provided'}</strong></div>
+              <div><span>Pronouns</span><strong>{user.pronouns || 'Not provided'}</strong></div>
+              <div><span>Designation</span><strong>{user.designation || 'Not provided'}</strong></div>
+              <div><span>Phone</span><strong>{user.phone || 'Not provided'}</strong></div>
+              <div><span>Country</span><strong>{user.country || 'Not provided'}</strong></div>
+              <div><span>State / province</span><strong>{user.state || 'Not provided'}</strong></div>
+              <div><span>Postal / ZIP code</span><strong>{user.pincode || 'Not provided'}</strong></div>
+              <div className="profile-address"><span>Address</span><strong>{user.address || 'Not provided'}</strong></div>
+            </div>
+          </section>
+        </> : <>
+        <section className="customer-insights" aria-label="Route intelligence overview">
+          <article><span>My quotations</span><strong>{quotes.length}</strong><small>Total requests submitted</small></article>
+          <article><span>Awaiting review</span><strong>{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</strong><small>Pending or in review</small></article>
+          <article><span>Approved</span><strong>{quotes.filter((quote) => quote.status === 'Approved' || quote.status === 'Verified').length}</strong><small>Approved or verified requests</small></article>
+          <article><span>Available routes</span><strong>{routes.length}</strong><small>Shipping options to explore</small></article>
+        </section>
+
+        <section className="customer-section">
+          <div className="customer-section-heading">
+            <div>
+              <div className="form-kicker">PLAN YOUR SHIPMENT</div>
+              <h2>Available shipping routes</h2>
+              <p>Enter an origin and destination to find matching shipping routes.</p>
+            </div>
+            <span className="route-total">
+              {normalizedOriginFilter && normalizedDestinationFilter
+                ? `${matchingRoutes.length} matching routes`
+                : 'Enter both places to search'}
+            </span>
+          </div>
+
+          <div className="customer-search-toolbar">
+            <label className="route-filter">
+              <span>Origin</span>
+              <input
+                type="text"
+                list="customer-origin-options"
+                placeholder="Type an origin..."
+                aria-label="Origin"
+                value={originFilter}
+                onChange={(event) => {
+                  setOriginFilter(event.target.value)
+                  setDestinationFilter('')
+                  setActiveRouteId('')
+                }}
+              />
+              <datalist id="customer-origin-options">{routeOrigins.map((origin) => <option key={origin} value={origin} />)}</datalist>
+            </label>
+            <label className="route-filter">
+              <span>Destination</span>
+              <input
+                type="text"
+                list="customer-destination-options"
+                placeholder="Type a destination..."
+                aria-label="Destination"
+                value={destinationFilter}
+                onChange={(event) => {
+                  setDestinationFilter(event.target.value)
+                  setActiveRouteId('')
+                }}
+              />
+              <datalist id="customer-destination-options">{routeDestinations.map((destination) => <option key={destination} value={destination} />)}</datalist>
+            </label>
+          </div>
+
+          <div className="customer-route-results" aria-label="Matching routes">
+            {!routes.length
+              ? <p className="customer-empty">Loading route catalog…</p>
+              : !normalizedOriginFilter || !normalizedDestinationFilter
+                ? <p className="customer-empty">Enter both an origin and destination to find available routes.</p>
+              : matchingRoutes.length
+                ? matchingRoutes.map((route) => (
+                  <button
+                    className={`customer-route-option${activeRouteId === route.route_id ? ' active' : ''}`}
+                    key={route.route_id}
+                    type="button"
+                    aria-pressed={activeRouteId === route.route_id}
+                    onClick={() => setActiveRouteId(route.route_id)}
+                  >
+                    <span><strong>{route.origin} <i>→</i> {route.destination}</strong><small>{route.route_type} · {route.transit_days} days · {route.distance_nm.toLocaleString()} nm</small></span>
+                    <span className="route-option-price">
+                      {route.selling_price_per_container_usd != null
+                        ? formatUsd(route.selling_price_per_container_usd)
+                        : 'Pricing unavailable'}
+                      <small>{route.pricing_status === 'success' ? '/ container' : 'Not quotable'}</small>
+                    </span>
+                  </button>
+                ))
+                : <p className="customer-empty">Route unavailable from “{originFilter.trim()}” to “{destinationFilter.trim()}”.</p>}
+          </div>
+
+          {activeRoute && <article className="customer-route-card customer-route-detail">
+            <div className="customer-route-top"><span className="route-symbol"><Icon name="ship" size={17} /></span><span className="route-id">{activeRoute.route_id}</span></div>
+            <h3>{activeRoute.origin} <span>→</span> {activeRoute.destination}</h3>
+            <p className="customer-route-ports">{activeRoute.origin_port} <Icon name="arrow" size={13} /> {activeRoute.destination_port}</p>
+            <div className="customer-route-facts">
+              <span><strong>{activeRoute.transit_days} days</strong><small>Estimated transit</small></span>
+              <span><strong>{activeRoute.distance_nm.toLocaleString()} nm</strong><small>Distance</small></span>
+              <span><strong>{activeRoute.transshipments}</strong><small>Transshipments</small></span>
+            </div>
+            <div className="customer-route-price">
+              <strong>
+                {activeRoute.pricing_status === 'success'
+                  ? <>{formatUsd(activeRoute.selling_price_per_container_usd)} <small>/ 40ft container</small></>
+                  : 'Pricing unavailable'}
+              </strong>
+              <span>{activeRoute.pricing_status === 'success' ? 'Estimated selling price' : 'This route cannot be quoted yet'}</span>
+            </div>
+            <PricingBreakdown quote={activeRoute} />
+            <p className="customer-route-via"><b>Route type:</b> {activeRoute.route_type} • <b>Carrier:</b> {activeRoute.carrier || 'Not provided'} • <b>Via:</b> {activeRoute.via_ports.join(', ') || (activeRoute.transshipments === 0 ? 'Direct' : 'Not provided')}</p>
+            <button
+              className="customer-route-action"
+              type="button"
+              disabled={activeRoute.pricing_status !== 'success'}
+              onClick={() => { setSelectedRouteId(activeRoute.route_id); setShowQuoteForm(true) }}
+            >
+              {activeRoute.pricing_status === 'success' ? 'Request this route' : 'Pricing unavailable'}
+              {activeRoute.pricing_status === 'success' && <Icon name="arrow" size={14} />}
+            </button>
+          </article>}
+        </section>
+
+        <section className="customer-section customer-quotes">
+          <div className="customer-section-heading">
+            <div>
+              <div className="form-kicker">YOUR REQUESTS & TRACKING</div>
+              <h2>Quotations & Route Tracking</h2>
+              <p>Monitor your quote verification status and track shipment milestones & ETA.</p>
+            </div>
+            <span className="route-total">{filteredQuotes.length} of {quotes.length} requests</span>
+          </div>
+
+          <div className="customer-search-toolbar">
+            <div className="search-field customer-search-field">
+              <Icon name="search" size={16} />
+              <input
+                type="search"
+                placeholder="Search your quotations by quote ID, route, cargo..."
+                value={quoteQuery}
+                onChange={(e) => setQuoteQuery(e.target.value)}
+              />
+              {quoteQuery && <button className="clear-search" type="button" onClick={() => setQuoteQuery('')}>×</button>}
+            </div>
+            <select
+              aria-label="Filter quotations by status"
+              value={quoteStatusFilter}
+              onChange={(e) => setQuoteStatusFilter(e.target.value)}
+            >
+              <option>All statuses</option>
+              <option>Pending</option>
+              <option>In Review</option>
+              <option>Verified</option>
+              <option>Approved</option>
+              <option>Rejected</option>
+            </select>
+          </div>
+
+          {filteredQuotes.length
+            ? <div className="customer-quote-list">{filteredQuotes.map((quote) => <article className="customer-quote-row" key={quote.id}>
+                <span className="customer-quote-id">{quote.id}<small>{quote.dayOfWeek}</small></span>
+                <span>
+                  <strong>{quote.route}</strong>
+                  <small>{quote.cargo} · {quote.containers} {quote.containers > 1 ? 'containers' : 'container'} · {quote.date}</small>
+                  <small className="eta-badge">ETA: {quote.etaFull} ({quote.transitDays} days)</small>
+                  <small className="shipment-state-line">Shipment: {quote.shipmentStatus}{quote.shipmentUpdatedAt ? ` · Updated ${quote.shipmentUpdatedAt}` : ''}</small>
+                  <PricingBreakdown quote={quote} />
+                </span>
+                <strong className="customer-quote-amount">{quote.amount}</strong>
+                <span className={`status-pill status-${quote.status.toLowerCase().replace(/\s+/g, '-')}`}><i />{quote.status}</span>
+                <span className="customer-quote-actions">
+                  <button
+                    type="button"
+                    className="download-pdf-button"
+                    aria-label={`Download quotation ${quote.id} as PDF`}
+                    onClick={() => downloadQuotationPdf(quote)}
+                  >
+                    <Icon name="download" size={13} /> PDF
+                  </button>
+                  <button
+                    type="button"
+                    className="track-route-button"
+                    onClick={() => setTrackingQuote(quote)}
+                  >
+                    <Icon name="compass" size={13} /> Track Route
+                  </button>
+                </span>
+              </article>)}</div>
+            : <div className="customer-empty">{quoteQuery || quoteStatusFilter !== 'All statuses' ? 'No quotation requests match your search.' : 'No quotation requests yet. Choose a route above to get started.'}</div>}
+        </section>
+        </>}
+      </div>
+      {showQuoteForm && <QuotationDialog routes={routes} defaultRouteId={selectedRouteId} onClose={() => setShowQuoteForm(false)} onSubmit={requestQuote} />}
+      {trackingQuote && <RouteTrackerModal quote={trackingQuote} onClose={() => setTrackingQuote(null)} />}
+      {showProfileEditor && <ProfileEditor user={user} onClose={() => setShowProfileEditor(false)} onSave={onProfileUpdate} />}
+    </main>
+  )
+}
+
+function Dashboard({ user, onLogout, onProfileUpdate }) {
+  const [quotes, setQuotes] = useState([])
+  const [createdQuoteForPdf, setCreatedQuoteForPdf] = useState(null)
+  const [routes, setRoutes] = useState([])
+  const [pricingRecords, setPricingRecords] = useState([])
+  const [customerCount, setCustomerCount] = useState(0)
+  const [usersList, setUsersList] = useState([])
+  const [userSearchQuery, setUserSearchQuery] = useState('')
+  const [routeSearchQuery, setRouteSearchQuery] = useState('')
+  const [pricingSearchQuery, setPricingSearchQuery] = useState('')
+  const [query, setQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState('All statuses')
+  const [customerFilter, setCustomerFilter] = useState('All customers')
+  const [showQuoteForm, setShowQuoteForm] = useState(false)
+  const [showAccountForm, setShowAccountForm] = useState(false)
+  const [selectedQuote, setSelectedQuote] = useState(null)
+  const [selectedShipmentQuote, setSelectedShipmentQuote] = useState(null)
+  const [trackingQuote, setTrackingQuote] = useState(null)
+  const [showProfileEditor, setShowProfileEditor] = useState(false)
+  const [activeNav, setActiveNav] = useState('Dashboard')
+  const [routeError, setRouteError] = useState('')
+  const [quoteError, setQuoteError] = useState('')
+  const [accountNotice, setAccountNotice] = useState('')
+  const [logoutError, setLogoutError] = useState('')
+  const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [routeForm, setRouteForm] = useState(null)
+  const [editingRouteId, setEditingRouteId] = useState('')
+  const [isSavingRoute, setIsSavingRoute] = useState(false)
+  const [routeNotice, setRouteNotice] = useState('')
+  const [pricingForm, setPricingForm] = useState(null)
+  const [editingPricingId, setEditingPricingId] = useState('')
+  const [isSavingPricing, setIsSavingPricing] = useState(false)
+  const [pricingError, setPricingError] = useState('')
+  const [pricingNotice, setPricingNotice] = useState('')
+
+  const [currentDateTime] = useState(() => new Date())
+  const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
+  const currentDate = currentDateTime.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+  const greeting = 'Welcome'
+  const greetingKicker = 'OPERATIONS OVERVIEW'
+
+  async function loadUsers() {
+    try {
+      const result = await apiRequest('/api/admin/users')
+      setUsersList(result.users)
+      setCustomerCount(result.users.filter((u) => u.role === 'user').length)
+    } catch (err) {
+      setQuoteError(err.message)
+    }
+  }
+
+  const refreshData = useCallback(async () => {
+    setIsRefreshing(true)
+    setRouteError('')
+    setQuoteError('')
+    const results = await Promise.allSettled([
+      apiRequest('/api/routes'),
+      apiRequest('/api/admin/quotations'),
+      apiRequest('/api/admin/users'),
+      apiRequest('/api/admin/pricing'),
+    ])
+    if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
+    else setRouteError(results[0].reason.message)
+    if (results[1].status === 'fulfilled') {
+      setQuotes(results[1].value.quotations.map(quoteFromApi))
+    } else setQuoteError(results[1].reason.message)
+    if (results[2].status === 'fulfilled') {
+      setUsersList(results[2].value.users)
+      setCustomerCount(results[2].value.users.filter((item) => item.role === 'user').length)
+    } else setQuoteError((current) => [current, results[2].reason.message].filter(Boolean).join(' '))
+    if (results[3].status === 'fulfilled') setPricingRecords(results[3].value.pricing)
+    else setPricingError(results[3].reason.message)
+    setIsRefreshing(false)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    Promise.allSettled([
+      apiRequest('/api/routes'),
+      apiRequest('/api/admin/quotations'),
+      apiRequest('/api/admin/users'),
+      apiRequest('/api/admin/pricing'),
+    ]).then((results) => {
+      if (!active) return
+      if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
+      else setRouteError(results[0].reason.message)
+      if (results[1].status === 'fulfilled') {
+        setQuotes(results[1].value.quotations.map(quoteFromApi))
+      } else setQuoteError(results[1].reason.message)
+      if (results[2].status === 'fulfilled') {
+        setUsersList(results[2].value.users)
+        setCustomerCount(results[2].value.users.filter((item) => item.role === 'user').length)
+      } else {
+        setQuoteError((current) => [current, results[2].reason.message].filter(Boolean).join(' '))
+      }
+      if (results[3].status === 'fulfilled') setPricingRecords(results[3].value.pricing)
+      else setPricingError(results[3].reason.message)
+    })
+    return () => { active = false }
+  }, [])
+
+  const filteredQuotes = useMemo(() => quotes.filter((quote) => {
+    const matchesText = `${quote.id} ${quote.company} ${quote.customerEmail} ${quote.route} ${quote.cargo} ${quote.dayOfWeek}`.toLowerCase().includes(query.toLowerCase())
+    const matchesStatus = statusFilter === 'All statuses' || quote.status === statusFilter
+    const matchesCustomer = customerFilter === 'All customers' || quote.customerEmail === customerFilter || quote.company === customerFilter
+    return matchesText && matchesStatus && matchesCustomer
+  }), [quotes, query, statusFilter, customerFilter])
+
+  const filteredUsers = useMemo(() => {
+    if (!userSearchQuery.trim()) return usersList
+    const q = userSearchQuery.toLowerCase()
+    return usersList.filter((u) =>
+      u.email.toLowerCase().includes(q) ||
+      (u.full_name && u.full_name.toLowerCase().includes(q)) ||
+      (u.organization && u.organization.toLowerCase().includes(q)) ||
+      (u.designation && u.designation.toLowerCase().includes(q)) ||
+      u.role.toLowerCase().includes(q)
+    )
+  }, [usersList, userSearchQuery])
+  const filteredRoutes = useMemo(() => {
+    const search = routeSearchQuery.trim().toLowerCase()
+    if (!search) return routes
+    return routes.filter((route) => [
+      route.route_id,
+      route.origin,
+      route.destination,
+      route.route_type,
+      route.carrier,
+    ].some((value) => String(value || '').toLowerCase().includes(search)))
+  }, [routes, routeSearchQuery])
+  const filteredPricingRecords = useMemo(() => {
+    const search = pricingSearchQuery.trim().toLowerCase()
+    if (!search) return pricingRecords
+    return pricingRecords.filter((record) => {
+      const route = routes.find((item) => item.route_id === record.route_id)
+      return [
+        record.pricing_id,
+        record.route_id,
+        route?.origin,
+        route?.destination,
+        record.fuel_surcharge_usd,
+        record.port_charge_usd,
+        record.demand_factor,
+        record.risk_surcharge_usd,
+        record.target_margin_percent,
+      ].some((value) => String(value ?? '').toLowerCase().includes(search))
+    })
+  }, [pricingRecords, routes, pricingSearchQuery])
+  const customerAccounts = useMemo(
+    () => usersList.filter((account) => account.role === 'user'),
+    [usersList],
+  )
+
+  const routeLanes = useMemo(() => {
+    const fastestByLane = new Map()
+    routes.forEach((route) => {
+      const laneKey = `${route.origin}-${route.destination}`
+      const current = fastestByLane.get(laneKey)
+      if (!current || route.transit_days < current.transit_days) {
+        fastestByLane.set(laneKey, route)
+      }
+    })
+    return Array.from(fastestByLane.values()).slice(0, 3)
+  }, [routes])
+  const routePairCount = useMemo(
+    () => new Set(routes.map((route) => `${route.origin}|${route.destination}`)).size,
+    [routes],
+  )
+  const routesWithoutPricing = useMemo(
+    () => routes.filter((route) => !pricingRecords.some((record) => record.route_id === route.route_id)),
+    [routes, pricingRecords],
+  )
+  const directRouteCount = useMemo(
+    () => routes.filter((route) => route.transshipments === 0).length,
+    [routes],
+  )
+  const pricedQuoteCount = useMemo(
+    () => quotes.filter((quote) => Number.isFinite(quote.totalProfit)).length,
+    [quotes],
+  )
+  const totalQuotedProfit = useMemo(
+    () => quotes.reduce(
+      (total, quote) => total + (Number.isFinite(quote.totalProfit) ? quote.totalProfit : 0),
+      0,
+    ),
+    [quotes],
+  )
+
+  async function addQuote(form) {
+    const result = await apiRequest('/api/quotations', {
+      method: 'POST',
+      body: JSON.stringify({
+        customer_user_id: Number(form.customer_user_id),
+        route_id: form.route_id,
+        cargo_type: form.cargo_type,
+        containers: Number(form.containers),
+      }),
+    })
+    const newQuote = quoteFromApi(result)
+    setQuotes((current) => [newQuote, ...current])
+    setCreatedQuoteForPdf(newQuote)
+    setShowQuoteForm(false)
+    loadUsers()
+  }
+
+  async function updateQuoteStatus(quoteRawId, newStatus) {
+    const result = await apiRequest(`/api/admin/quotations/${quoteRawId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: newStatus }),
+    })
+    const updated = quoteFromApi(result.quotation)
+    setQuotes((current) => current.map((q) => (q.rawId === quoteRawId ? updated : q)))
+    setSelectedQuote(updated)
+  }
+
+  async function updateShipmentStatus(quoteRawId, newStatus) {
+    const result = await apiRequest(`/api/admin/quotations/${quoteRawId}/shipment-status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: newStatus }),
+    })
+    const updated = quoteFromApi(result.quotation)
+    setQuotes((current) => current.map((quote) => (
+      quote.rawId === quoteRawId ? updated : quote
+    )))
+    setSelectedShipmentQuote(null)
+  }
+
+  async function createCustomerAccount(account) {
+    const result = await apiRequest('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(account),
+    })
+    setAccountNotice(`Account created for ${result.user.full_name} (${result.user.email}).`)
+    setShowAccountForm(false)
+    loadUsers()
+  }
+
+  function startRouteEdit(route) {
+    setEditingRouteId(route.route_id)
+    setRouteForm({
+      route_id: route.route_id,
+      origin: route.origin,
+      destination: route.destination,
+      distance_nm: String(route.distance_nm),
+      transit_days: String(route.transit_days),
+      transshipments: String(route.transshipments),
+      route_type: route.route_type,
+      base_freight_usd: String(route.base_freight_usd),
+    })
+    setRouteError('')
+    setRouteNotice('')
+  }
+
+  async function saveRoute(event) {
+    event.preventDefault()
+    if (!routeForm) return
+    setIsSavingRoute(true)
+    setRouteError('')
+    setRouteNotice('')
+    const payload = {
+      ...routeForm,
+      distance_nm: Number(routeForm.distance_nm),
+      transit_days: Number(routeForm.transit_days),
+      transshipments: Number(routeForm.transshipments),
+      base_freight_usd: Number(routeForm.base_freight_usd),
+    }
+    try {
+      const result = await apiRequest(
+        editingRouteId ? `/api/admin/routes/${encodeURIComponent(editingRouteId)}` : '/api/admin/routes',
+        {
+          method: editingRouteId ? 'PUT' : 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+      setRoutes((current) => editingRouteId
+        ? current.map((route) => route.route_id === editingRouteId ? result.route : route)
+        : [...current, result.route])
+      setRouteNotice(`Route ${result.route.route_id} ${editingRouteId ? 'updated' : 'added'}.`)
+      setRouteForm(null)
+      setEditingRouteId('')
+    } catch (error) {
+      setRouteError(error.message)
+    } finally {
+      setIsSavingRoute(false)
+    }
+  }
+
+  async function removeRoute(route) {
+    if (!window.confirm(`Delete route ${route.route_id} (${route.origin} → ${route.destination})?`)) return
+    setRouteError('')
+    setRouteNotice('')
+    try {
+      await apiRequest(`/api/admin/routes/${encodeURIComponent(route.route_id)}`, { method: 'DELETE' })
+      setRoutes((current) => current.filter((item) => item.route_id !== route.route_id))
+      if (editingRouteId === route.route_id) {
+        setRouteForm(null)
+        setEditingRouteId('')
+      }
+      setRouteNotice(`Route ${route.route_id} deleted.`)
+    } catch (error) {
+      setRouteError(error.message)
+    }
+  }
+
+  function startPricingEdit(record) {
+    setEditingPricingId(record.pricing_id)
+    setPricingForm({
+      pricing_id: record.pricing_id,
+      route_id: record.route_id,
+      fuel_surcharge_usd: String(record.fuel_surcharge_usd),
+      port_charge_usd: String(record.port_charge_usd),
+      demand_factor: String(record.demand_factor),
+      risk_surcharge_usd: String(record.risk_surcharge_usd),
+      target_margin_percent: String(record.target_margin_percent),
+    })
+    setPricingError('')
+    setPricingNotice('')
+  }
+
+  async function refreshRoutesAfterPricingChange() {
+    try {
+      const result = await apiRequest('/api/routes')
+      setRoutes(result.routes)
+    } catch (error) {
+      setRouteError(`Pricing was saved, but route prices could not be refreshed: ${error.message}`)
+    }
+  }
+
+  async function savePricing(event) {
+    event.preventDefault()
+    if (!pricingForm) return
+    const isEditing = Boolean(editingPricingId)
+    setIsSavingPricing(true)
+    setPricingError('')
+    setPricingNotice('')
+    const payload = {
+      route_id: pricingForm.route_id,
+      fuel_surcharge_usd: Number(pricingForm.fuel_surcharge_usd),
+      port_charge_usd: Number(pricingForm.port_charge_usd),
+      demand_factor: Number(pricingForm.demand_factor),
+      risk_surcharge_usd: Number(pricingForm.risk_surcharge_usd),
+      target_margin_percent: Number(pricingForm.target_margin_percent),
+    }
+    if (!isEditing) payload.pricing_id = pricingForm.pricing_id
+    try {
+      const result = await apiRequest(
+        isEditing
+          ? `/api/admin/pricing/${encodeURIComponent(editingPricingId)}`
+          : '/api/admin/pricing',
+        {
+          method: isEditing ? 'PUT' : 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+      setPricingRecords((current) => isEditing
+        ? current.map((record) => record.pricing_id === editingPricingId ? result.pricing : record)
+        : [...current, result.pricing])
+      setPricingNotice(`Pricing ${result.pricing.pricing_id} ${isEditing ? 'updated' : 'added'}.`)
+      setPricingForm(null)
+      setEditingPricingId('')
+      await refreshRoutesAfterPricingChange()
+    } catch (error) {
+      setPricingError(error.message)
+    } finally {
+      setIsSavingPricing(false)
+    }
+  }
+
+  async function removePricing(record) {
+    const route = routes.find((item) => item.route_id === record.route_id)
+    const routeLabel = route ? `${route.origin} → ${route.destination}` : record.route_id
+    if (!window.confirm(`Delete pricing ${record.pricing_id} for ${routeLabel}? New quotations for this route will be unavailable until pricing is added again.`)) return
+    setPricingError('')
+    setPricingNotice('')
+    try {
+      await apiRequest(`/api/admin/pricing/${encodeURIComponent(record.pricing_id)}`, { method: 'DELETE' })
+      setPricingRecords((current) => current.filter((item) => item.pricing_id !== record.pricing_id))
+      if (editingPricingId === record.pricing_id) {
+        setPricingForm(null)
+        setEditingPricingId('')
+      }
+      setPricingNotice(`Pricing ${record.pricing_id} deleted.`)
+      await refreshRoutesAfterPricingChange()
+    } catch (error) {
+      setPricingError(error.message)
+    }
+  }
+
+  async function handleDeleteUser(userId, userEmail) {
+    if (!window.confirm(`Are you sure you want to delete user account "${userEmail}"? All associated quotations will be permanently removed.`)) {
+      return
+    }
+    try {
+      await apiRequest(`/api/admin/users/${userId}`, { method: 'DELETE' })
+      setAccountNotice(`User ${userEmail} was removed.`)
+      loadUsers()
+      // Refresh quotations as well
+      const quotesRes = await apiRequest('/api/admin/quotations')
+      setQuotes(quotesRes.quotations.map(quoteFromApi))
+    } catch (err) {
+      setQuoteError(err.message)
+    }
+  }
+
+  function filterQuotesByCustomer(email) {
+    setCustomerFilter(email)
+    setActiveNav('Quotations')
+  }
+
+  const navItems = [
+    { label: 'Dashboard', icon: 'grid' },
+    { label: 'Quotations', icon: 'file', count: quotes.length },
+    { label: 'Customer Details', icon: 'users', count: customerCount },
+    { label: 'Routes', icon: 'ship' },
+    { label: 'Pricing Management', icon: 'settings' },
+    { label: 'My profile', icon: 'settings' },
+  ]
+
+  const displayName = user.full_name || user.email.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()) || 'Admin'
+
+  function navigateTo(item) {
+    setActiveNav(item.label)
+  }
+
+  function returnToDashboard() {
+    setActiveNav('Dashboard')
+    setShowQuoteForm(false)
+    setShowAccountForm(false)
+    setSelectedQuote(null)
+    setSelectedShipmentQuote(null)
+    setTrackingQuote(null)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  async function signOut() {
+    setIsLoggingOut(true)
+    setLogoutError('')
+    try {
+      await onLogout()
+    } catch (error) {
+      setLogoutError(error.message)
+    } finally {
+      setIsLoggingOut(false)
+    }
+  }
+
+  return (
+    <main className="admin-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand"><Brand inverse /></div>
+        <div className="workspace-switcher">
+          <div className="workspace-icon">A</div>
+          <div className="workspace-details"><strong>AMFO Logistics</strong><span>Enterprise plan</span></div>
+          <span className="switcher-caret">⌄</span>
+        </div>
+        <div className="nav-label">WORKSPACE</div>
+        <nav className="side-nav" aria-label="Main navigation">
+          {navItems.map((item) => (
+            <button className={`nav-item${activeNav === item.label ? ' active' : ''}`} key={item.label} onClick={() => navigateTo(item)} type="button">
+              <Icon name={item.icon} size={18} /><span>{item.label}</span>{item.count && <span className="nav-count">{item.count}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="support-card"><span className="support-light" /><strong>All systems operational</strong><span>Updated just now</span></div>
+          <button className="sidebar-user" onClick={signOut} type="button" aria-label="Sign out" disabled={isLoggingOut}>
+            <span className="avatar">AM</span><span className="user-copy"><strong>{displayName}</strong><small>Administrator</small></span><span className="logout-icon">Sign out</span>
+          </button>
+        </div>
+      </aside>
+
+      <div className="admin-main">
+        <header className="topbar">
+          <div className="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14} /><strong>{activeNav}</strong></div>
+          <div className="topbar-actions">
+            <span className="topbar-date"><span>{currentDay}, {currentDate}</span></span>
+            <button className="secondary-button refresh-button" type="button" onClick={refreshData} disabled={isRefreshing}>
+              <Icon name="refresh" size={15} /> {isRefreshing ? 'Refreshing…' : 'Refresh'}
+            </button>
+            <button className="icon-button notification-button" type="button" aria-label="Notifications"><Icon name="bell" size={19} /><i /></button>
+            <button className="exit-button" type="button" onClick={returnToDashboard} aria-label="Return to admin dashboard" title="Return to admin dashboard">
+              <Icon name="grid" size={16} /><span>Exit</span>
+            </button>
+            <button className="exit-button signout-button mobile-signout" type="button" aria-label="Sign out" title="Sign out" onClick={signOut} disabled={isLoggingOut}>
+              <Icon name="logout" size={16} /><span>{isLoggingOut ? 'Signing out' : 'Sign out'}</span>
+            </button>
+            <span className="top-avatar">AM</span>
+          </div>
+        </header>
+        <div className="dashboard-content">
+          {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
+          {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
+          {createdQuoteForPdf && <div className="quote-created-notice" role="status">
+            <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
+            <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf)}>
+              <Icon name="download" size={14} /> Download PDF
+            </button>
+            <button type="button" className="dismiss-notice" onClick={() => setCreatedQuoteForPdf(null)}>Dismiss</button>
+          </div>}
+          {activeNav === 'Dashboard' && <>
+          <section className="welcome-row" id="overview">
+            <div><div className="section-eyebrow">{currentDay.toUpperCase()}, {currentDate.toUpperCase()} <span className="tiny-sun">✳</span> {greetingKicker}</div><h1>{greeting}, {displayName.split(' ')[0]} <span className="wave">✦</span></h1><p>Here’s what’s happening across your freight network today.</p></div>
+            <div className="welcome-actions">
+              <button className="secondary-button" type="button" onClick={() => { setAccountNotice(''); setShowAccountForm(true) }}><Icon name="users" size={16} /> Create account</button>
+              <button className="primary-button" type="button" onClick={() => setShowQuoteForm(true)}><Icon name="plus" size={17} /> New quotation</button>
+            </div>
+          </section>
+
+          <section className="metrics-grid" aria-label="Business overview">
+            <article className="metric-card"><div className="metric-heading"><span>Total quotations</span><span className="metric-icon blue"><Icon name="file" size={17} /></span></div><div className="metric-number">{String(quotes.length).padStart(3, '0')}</div><div className="metric-foot"><span className="metric-neutral">Persistent requests</span></div><div className="metric-spark spark-blue"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Trade lanes</span><span className="metric-icon teal"><Icon name="ship" size={18} /></span></div><div className="metric-number">{routePairCount}</div><div className="metric-foot"><span className="metric-neutral">{routes.length} options · {directRouteCount} direct</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Pending review</span><span className="metric-icon amber"><Icon name="clock" size={18} /></span></div><div className="metric-number">{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</div><div className="metric-foot"><span className="metric-neutral">Awaiting verification</span></div><div className="metric-spark spark-amber"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Customer accounts</span><span className="metric-icon violet"><Icon name="users" size={18} /></span></div><div className="metric-number">{customerCount}</div><div className="metric-foot"><span className="metric-neutral">Registered customers</span></div><div className="metric-spark spark-violet"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Total quoted profit</span><span className="metric-icon teal"><Icon name="check" size={17} /></span></div><div className="metric-number profit-metric-number">{formatUsd(totalQuotedProfit)}</div><div className="metric-foot"><span className="metric-neutral">Across {pricedQuoteCount} priced quotations</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+          </section>
+
+          <section className="dashboard-overview-grid" aria-label="Recent activity and route highlights">
+            <article className="panel overview-panel">
+              <div className="overview-panel-heading">
+                <div><h2>Recent quotations</h2><p>Latest customer requests</p></div>
+                <button className="view-all" type="button" onClick={() => setActiveNav('Quotations')}>View all <Icon name="arrow" size={15} /></button>
+              </div>
+              {quotes.length
+                ? <div className="overview-quote-list">
+                  {quotes.slice(0, 4).map((quote) => (
+                    <div className="overview-quote-row" key={quote.rawId}>
+                      <span className="overview-quote-id">{quote.id}</span>
+                      <span className="overview-quote-copy"><strong>{quote.company}</strong><small>{quote.route}</small></span>
+                      <span className={`status-pill status-${quote.status.toLowerCase().replace(/\s+/g, '-')}`}><i />{quote.status}</span>
+                    </div>
+                  ))}
+                </div>
+                : <p className="overview-empty">Customer quotations will appear here when submitted.</p>}
+            </article>
+
+            <article className="panel overview-panel">
+              <div className="overview-panel-heading">
+                <div><h2>Route highlights</h2><p>Fastest options across the route catalog</p></div>
+                <button className="view-all" type="button" onClick={() => setActiveNav('Routes')}>All routes <Icon name="arrow" size={15} /></button>
+              </div>
+              <div className="overview-route-list">
+                {routeLanes.map((route) => (
+                  <div className="overview-route-row" key={route.route_id}>
+                    <span className="route-symbol"><Icon name="ship" size={15} /></span>
+                    <span><strong>{route.origin} <i>→</i> {route.destination}</strong><small>{route.distance_nm.toLocaleString()} nm · {route.transit_days} days</small></span>
+                  </div>
+                ))}
+                {!routeLanes.length && <p className="overview-empty">Route highlights will appear when the catalog loads.</p>}
+              </div>
+            </article>
+          </section>
+          </>}
+
+          {activeNav === 'Quotations' && <article className="panel quotes-panel admin-page-panel" id="quotations">
+              <div className="panel-heading"><div><h2>Customer quotations</h2><p>Review requests, track routes and ETAs, and verify quotation statuses.</p></div><button className="view-all" type="button" onClick={() => { setStatusFilter('All statuses'); setCustomerFilter('All customers'); setQuery('') }}>Clear filters <Icon name="arrow" size={15} /></button></div>
+              <div className="table-toolbar">
+                <div className="search-field"><Icon name="search" size={17} /><input type="search" placeholder="Search quotations by ID, customer, route..." aria-label="Search quotations" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+                <select aria-label="Filter by customer" value={customerFilter} onChange={(event) => setCustomerFilter(event.target.value)}>
+                  <option value="All customers">All customers</option>
+                  {usersList.map((u) => <option key={u.id} value={u.email}>{u.full_name ? `${u.full_name} (${u.email})` : u.email}</option>)}
+                </select>
+                <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+                  <option>All statuses</option>
+                  <option>Pending</option>
+                  <option>In Review</option>
+                  <option>Verified</option>
+                  <option>Approved</option>
+                  <option>Rejected</option>
+                </select>
+              </div>
+              {quoteError && <p className="quote-error" role="alert">{quoteError}</p>}
+              <div className="table-scroll"><table><thead><tr><th>QUOTE ID</th><th>DATE</th><th>CUSTOMER</th><th>ROUTE & ETA</th><th>AMOUNT</th><th>TOTAL PROFIT</th><th>QUOTE STATUS</th><th>SHIPMENT STATUS</th><th>ACTIONS</th></tr></thead><tbody>
+                {filteredQuotes.map((quote) => <tr key={quote.id}>
+                  <td className="quote-id"><strong>{quote.id}</strong><small>{quote.dayOfWeek}</small></td>
+                  <td className="date-cell"><span className="date-text">{quote.date}</span></td>
+                  <td className="customer-cell"><span className="company-avatar">{quote.company.charAt(0)}</span><span>{quote.company}<small>{quote.customerEmail || quote.cargo}</small></span></td>
+                  <td className="route-cell">
+                    <span>{quote.route}</span>
+                    <small className="ports-sub">ETA: {quote.etaDayOfWeek}, {quote.etaDate} ({quote.transitDays}d)</small>
+                  </td>
+                  <td className="amount-cell">{quote.amount}</td>
+                  <td className="amount-cell">{quote.totalProfit == null ? '—' : formatUsd(quote.totalProfit)}</td>
+                  <td><span className={`status-pill status-${quote.status.toLowerCase().replace(/\s+/g, '-')}`}><i />{quote.status}</span></td>
+                  <td><span className="shipment-status-label">{quote.shipmentStatus}</span></td>
+                  <td>
+                    <div className="table-action-group">
+                      <button className="verify-action-pill" type="button" onClick={() => downloadQuotationPdf(quote)} title={`Download ${quote.id} as PDF`}>
+                        <Icon name="download" size={12} /> PDF
+                      </button>
+                      <button className="verify-action-pill pill-track" type="button" onClick={() => setTrackingQuote(quote)}><Icon name="compass" size={12} /> Track</button>
+                      <button className="verify-action-pill" type="button" onClick={() => setSelectedShipmentQuote(quote)}>Progress</button>
+                      <button className="verify-action-pill" type="button" onClick={() => setSelectedQuote(quote)}>Verify</button>
+                    </div>
+                  </td>
+                </tr>)}
+                {filteredQuotes.length === 0 && <tr><td className="empty-row" colSpan="8">{query || statusFilter !== 'All statuses' || customerFilter !== 'All customers' ? 'No quotations match your filters.' : 'No customer quotations yet.'}</td></tr>}
+              </tbody></table></div>
+              <div className="table-footer"><span>Showing <strong>{filteredQuotes.length}</strong> of <strong>{quotes.length}</strong> quotations</span><div className="pagination"><button type="button" aria-label="Previous page" disabled>‹</button><button type="button" className="page-current">1</button><button type="button" aria-label="Next page" disabled>›</button></div></div>
+          </article>}
+
+          {activeNav === 'Customer Details' && <article className="panel users-panel admin-page-panel" id="users">
+              <div className="panel-heading">
+                <div>
+                  <h2>Customer accounts & access management</h2>
+                  <p>Full administrative access: inspect registered users, filter customer quotes, and manage access.</p>
+                </div>
+                <button className="secondary-button" type="button" onClick={() => { setAccountNotice(''); setShowAccountForm(true) }}>
+                  <Icon name="plus" size={14} /> Add customer
+                </button>
+              </div>
+              <div className="table-toolbar">
+                <div className="search-field">
+                  <Icon name="search" size={17} />
+                  <input
+                    type="search"
+                    placeholder="Search users by name, email, or role..."
+                    value={userSearchQuery}
+                    onChange={(e) => setUserSearchQuery(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>USER ID</th>
+                      <th>FULL NAME & EMAIL</th>
+                      <th>ROLE</th>
+                      <th>REGISTERED</th>
+                      <th>QUOTES</th>
+                      <th>ADMIN ACTIONS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredUsers.map((u) => {
+                      const latestCustomerQuote = u.role === 'user'
+                        ? quotes
+                          .filter((quote) => quote.customerEmail.toLowerCase() === u.email.toLowerCase())
+                          .reduce((latest, quote) => !latest || quote.rawId > latest.rawId ? quote : latest, null)
+                        : null
+                      return <tr key={u.id}>
+                        <td><strong>#{u.id}</strong></td>
+                        <td className="customer-cell">
+                          <span className="company-avatar">{u.full_name ? u.full_name.charAt(0) : u.email.charAt(0).toUpperCase()}</span>
+                          <span>
+                            <strong>{u.full_name || 'Customer'}</strong>
+                            <small>{u.email}</small>
+                            <small>{[u.organization, u.designation].filter(Boolean).join(' · ') || 'Organization and title not provided'}</small>
+                            <small>Pronouns: {u.pronouns || 'Not provided'}</small>
+                            <small>{[u.phone, u.state, u.country, u.pincode].filter(Boolean).join(' · ')}</small>
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`role-pill ${u.role === 'admin' ? 'role-admin' : 'role-user'}`}>
+                            {u.role === 'admin' ? '🛡️ Administrator' : '👤 Customer'}
+                          </span>
+                        </td>
+                        <td className="date-cell">
+                          <span className="date-text">{u.created_at ? u.created_at.split(' ')[0] : 'Recent'}</span>
+                        </td>
+                        <td>
+                          <span className="badge-count">{u.total_quotes || 0} quotes</span>
+                        </td>
+                        <td>
+                          <div className="table-action-group">
+                            <button
+                              type="button"
+                              className="verify-action-pill pill-track"
+                              onClick={() => filterQuotesByCustomer(u.email)}
+                              title="Filter all quotations submitted by this user"
+                            >
+                              View quotes
+                            </button>
+                            {latestCustomerQuote && (
+                              <button
+                                type="button"
+                                className="verify-action-pill"
+                                onClick={() => downloadQuotationPdf(latestCustomerQuote)}
+                                title={`Download latest quotation ${latestCustomerQuote.id} as PDF`}
+                              >
+                                <Icon name="download" size={12} /> PDF
+                              </button>
+                            )}
+                            {u.id !== user.id && (
+                              <button
+                                type="button"
+                                className="delete-user-btn"
+                                onClick={() => handleDeleteUser(u.id, u.email)}
+                                title="Delete this customer account"
+                              >
+                                <Icon name="trash" size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    })}
+                    {filteredUsers.length === 0 && (
+                      <tr><td className="empty-row" colSpan="6">No customer accounts found.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <div className="table-footer">
+                <span>Total <strong>{filteredUsers.length}</strong> accounts registered</span>
+              </div>
+          </article>}
+
+          {activeNav === 'Routes' && <article className="panel routes-panel admin-page-panel" id="routes">
+              <div className="panel-heading"><div><h2>Route & inventory management</h2><p>Add, update, and remove shipping routes. Changes are saved to the route CSV.</p></div><button className="secondary-button" type="button" onClick={() => { setEditingRouteId(''); setRouteForm({ route_id: '', origin: '', destination: '', distance_nm: '', transit_days: '', transshipments: '0', route_type: 'Standard', base_freight_usd: '' }); setRouteError(''); setRouteNotice('') }}><Icon name="plus" size={15} /> Add route</button></div>
+              {routeNotice && <p className="account-notice route-notice" role="status">{routeNotice}</p>}
+              {routeError && <p className="route-error" role="alert">{routeError}</p>}
+              {routeForm && <form className="route-management-form" onSubmit={saveRoute}>
+                <div className="route-form-heading"><strong>{editingRouteId ? `Edit route ${editingRouteId}` : 'Add a route'}</strong><button className="view-all" type="button" onClick={() => { setRouteForm(null); setEditingRouteId('') }}>Cancel</button></div>
+                <div className="route-form-grid">
+                  {[
+                    ['route_id', 'Route ID', 'text'],
+                    ['origin', 'Origin', 'text'],
+                    ['destination', 'Destination', 'text'],
+                    ['distance_nm', 'Distance (nm)', 'number'],
+                    ['transit_days', 'Transit days', 'number'],
+                    ['transshipments', 'Transshipments', 'number'],
+                    ['route_type', 'Route type', 'text'],
+                    ['base_freight_usd', 'Freight per container (USD)', 'number'],
+                  ].map(([field, label, type]) => <label key={field}>{label}<input
+                    type={type}
+                    min={type === 'number' ? (field === 'transshipments' ? '0' : '1') : undefined}
+                    step={field === 'base_freight_usd' ? '0.01' : '1'}
+                    required
+                    value={routeForm[field]}
+                    disabled={field === 'route_id' && Boolean(editingRouteId)}
+                    onChange={(event) => setRouteForm((current) => ({ ...current, [field]: event.target.value }))}
+                  /></label>)}
+                </div>
+                <button className="primary-button" type="submit" disabled={isSavingRoute}>{isSavingRoute ? 'Saving…' : editingRouteId ? 'Save changes' : 'Add route'}</button>
+              </form>}
+              <div className="route-map" aria-label="Illustrative map of active global shipping routes">
+                <div className="map-grid" /><div className="map-land land-one" /><div className="map-land land-two" /><div className="map-land land-three" /><div className="map-arc arc-one" /><div className="map-arc arc-two" /><span className="map-point map-point-one" /><span className="map-point map-point-two" /><span className="map-point map-point-three" /><span className="map-label label-one">CHENNAI</span><span className="map-label label-two">ROTTERDAM</span><span className="map-label label-three">SINGAPORE</span><span className="map-coordinates">GLOBAL NETWORK · 03 ACTIVE LANES</span>
+              </div>
+              <div className="route-list">
+                {routeLanes.map((route) => <div className="route-item" key={route.route_id}><span className="route-symbol"><Icon name="ship" size={16} /></span><div className="route-info"><strong>{route.origin} <span>→</span> {route.destination}</strong><small>{route.distance_nm.toLocaleString()} nm <i /> {route.transit_days} days <i /> {route.carrier || 'Carrier not provided'}</small></div><span className="route-status"><i /> CSV data</span></div>)}
+              </div>
+              <div className="route-catalog-heading">
+                <strong>Route catalog</strong>
+                <div className="route-catalog-tools">
+                  <label className="search-field route-catalog-search"><Icon name="search" size={14} /><input type="search" placeholder="Search routes..." aria-label="Search routes by ID, origin, destination or carrier" value={routeSearchQuery} onChange={(event) => setRouteSearchQuery(event.target.value)} /></label>
+                  <span>{filteredRoutes.length} of {routes.length} routes</span>
+                </div>
+              </div>
+              <div className="route-catalog-scroll"><table className="route-catalog-table">
+                <thead><tr><th>ROUTE</th><th>DISTANCE</th><th>TRANSIT</th><th>STOPS</th><th>TYPE</th><th>FREIGHT / CONTAINER</th><th>ACTIONS</th></tr></thead>
+                <tbody>{filteredRoutes.map((route) => <tr key={route.route_id}>
+                  <td><strong>{route.route_id}</strong><small>{route.origin} → {route.destination}</small></td>
+                  <td>{route.distance_nm.toLocaleString()} nm</td>
+                  <td>{route.transit_days} days</td>
+                  <td>{route.transshipments}</td>
+                  <td>{route.route_type}</td>
+                  <td>${route.base_freight_usd.toLocaleString()}</td>
+                  <td><div className="table-action-group"><button className="verify-action-pill" type="button" onClick={() => startRouteEdit(route)}>Edit</button><button className="delete-user-btn" type="button" aria-label={`Delete ${route.route_id}`} onClick={() => removeRoute(route)}><Icon name="trash" size={13} /></button></div></td>
+                </tr>)}
+                {!filteredRoutes.length && <tr><td className="empty-row" colSpan="7">{routes.length ? 'No routes match your search.' : 'No routes are currently available.'}</td></tr>}</tbody>
+              </table></div>
+          </article>}
+          {activeNav === 'Pricing Management' && <article className="panel routes-panel admin-page-panel" id="pricing-management">
+              <div className="panel-heading">
+                <div><h2>Pricing management</h2><p>Add, update, and remove pricing records. Changes are saved to pricing.csv and apply to future route prices and quotations.</p></div>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  disabled={!routesWithoutPricing.length}
+                  onClick={() => {
+                    const usedIds = pricingRecords
+                      .map((record) => Number(record.pricing_id.replace(/^\D+/, '')))
+                      .filter(Number.isFinite)
+                    const nextId = `P${String(Math.max(0, ...usedIds) + 1).padStart(3, '0')}`
+                    setEditingPricingId('')
+                    setPricingForm({
+                      pricing_id: nextId,
+                      route_id: routesWithoutPricing[0]?.route_id || '',
+                      fuel_surcharge_usd: '0',
+                      port_charge_usd: '0',
+                      demand_factor: '1',
+                      risk_surcharge_usd: '0',
+                      target_margin_percent: '15',
+                    })
+                    setPricingError('')
+                    setPricingNotice('')
+                  }}
+                ><Icon name="plus" size={15} /> Add pricing</button>
+              </div>
+              {pricingNotice && <p className="account-notice route-notice" role="status">{pricingNotice}</p>}
+              {pricingError && <p className="route-error" role="alert">{pricingError}</p>}
+              {pricingForm && <form className="route-management-form" onSubmit={savePricing}>
+                <div className="route-form-heading">
+                  <strong>{editingPricingId ? `Edit pricing ${editingPricingId}` : 'Add pricing record'}</strong>
+                  <button className="view-all" type="button" onClick={() => { setPricingForm(null); setEditingPricingId('') }}>Cancel</button>
+                </div>
+                <div className="route-form-grid">
+                  <label>Pricing ID<input
+                    type="text"
+                    required
+                    pattern="[A-Za-z0-9_-]+"
+                    maxLength="20"
+                    value={pricingForm.pricing_id}
+                    disabled={Boolean(editingPricingId)}
+                    onChange={(event) => setPricingForm((current) => ({ ...current, pricing_id: event.target.value }))}
+                  /></label>
+                  <label>Route<select
+                    required
+                    value={pricingForm.route_id}
+                    disabled={Boolean(editingPricingId)}
+                    onChange={(event) => setPricingForm((current) => ({ ...current, route_id: event.target.value }))}
+                  >
+                    <option value="" disabled>Select a route</option>
+                    {(editingPricingId ? routes : routesWithoutPricing).map((route) => (
+                      <option key={route.route_id} value={route.route_id}>{route.route_id} · {route.origin} → {route.destination}</option>
+                    ))}
+                  </select></label>
+                  {[
+                    ['fuel_surcharge_usd', 'Fuel surcharge (USD)', '0'],
+                    ['port_charge_usd', 'Port charge (USD)', '0'],
+                    ['demand_factor', 'Demand factor', '0.01'],
+                    ['risk_surcharge_usd', 'Risk surcharge (USD)', '0'],
+                    ['target_margin_percent', 'Target margin (%)', '0.01'],
+                  ].map(([field, label, step]) => <label key={field}>{label}<input
+                    type="number"
+                    min={field === 'demand_factor' ? '0.01' : '0'}
+                    max={field === 'target_margin_percent' ? '99.99' : undefined}
+                    step={step}
+                    required
+                    value={pricingForm[field]}
+                    onChange={(event) => setPricingForm((current) => ({ ...current, [field]: event.target.value }))}
+                  /></label>)}
+                </div>
+                <button className="primary-button" type="submit" disabled={isSavingPricing}>{isSavingPricing ? 'Saving…' : editingPricingId ? 'Save changes' : 'Add pricing'}</button>
+              </form>}
+              <div className="route-catalog-heading">
+                <strong>Pricing catalog</strong>
+                <div className="route-catalog-tools">
+                  <label className="search-field route-catalog-search"><Icon name="search" size={14} /><input type="search" placeholder="Search pricing..." aria-label="Search pricing by ID, route, surcharge or margin" value={pricingSearchQuery} onChange={(event) => setPricingSearchQuery(event.target.value)} /></label>
+                  <span>{filteredPricingRecords.length} of {pricingRecords.length} records</span>
+                </div>
+              </div>
+              <div className="route-catalog-scroll"><table className="route-catalog-table">
+                <thead><tr><th>PRICING ID</th><th>ROUTE</th><th>FUEL</th><th>PORT</th><th>DEMAND</th><th>RISK</th><th>TARGET MARGIN</th><th>ACTIONS</th></tr></thead>
+                <tbody>{filteredPricingRecords.map((record) => {
+                  const route = routes.find((item) => item.route_id === record.route_id)
+                  return <tr key={record.pricing_id}>
+                    <td><strong>{record.pricing_id}</strong></td>
+                    <td>{record.route_id}<small>{route ? `${route.origin} → ${route.destination}` : 'Route unavailable'}</small></td>
+                    <td>{formatUsd(record.fuel_surcharge_usd)}</td>
+                    <td>{formatUsd(record.port_charge_usd)}</td>
+                    <td>{record.demand_factor.toFixed(2)}</td>
+                    <td>{formatUsd(record.risk_surcharge_usd)}</td>
+                    <td>{record.target_margin_percent.toFixed(2)}%</td>
+                    <td><div className="table-action-group"><button className="verify-action-pill" type="button" onClick={() => startPricingEdit(record)}>Edit</button><button className="delete-user-btn" type="button" aria-label={`Delete pricing ${record.pricing_id}`} onClick={() => removePricing(record)}><Icon name="trash" size={13} /></button></div></td>
+                  </tr>
+                })}
+                {!filteredPricingRecords.length && <tr><td className="empty-row" colSpan="8">{pricingError ? 'Pricing catalog could not be loaded.' : pricingRecords.length ? 'No pricing records match your search.' : 'No pricing records are currently available.'}</td></tr>}</tbody>
+              </table></div>
+          </article>}
+          {activeNav === 'My profile' && <article className="panel admin-profile-panel admin-page-panel">
+            <div className="panel-heading"><div><h2>Administrator profile</h2><p>Your account identity and contact information.</p></div><button className="secondary-button profile-edit-button" type="button" onClick={() => setShowProfileEditor(true)}>Edit profile</button></div>
+            <div className="admin-profile-identity"><span className="profile-avatar">{displayName.charAt(0).toUpperCase()}</span><div><strong>{displayName}</strong><span>{user.email}</span><small>Administrator</small></div></div>
+            <div className="profile-details-grid admin-profile-grid">
+              <div><span>Organization</span><strong>{user.organization || 'Not provided'}</strong></div>
+              <div><span>Designation</span><strong>{user.designation || 'Not provided'}</strong></div>
+              <div><span>Phone</span><strong>{user.phone || 'Not provided'}</strong></div>
+              <div><span>Country</span><strong>{user.country || 'Not provided'}</strong></div>
+              <div><span>State / province</span><strong>{user.state || 'Not provided'}</strong></div>
+              <div><span>Postal / ZIP code</span><strong>{user.pincode || 'Not provided'}</strong></div>
+              <div className="profile-address"><span>Address</span><strong>{user.address || 'Not provided'}</strong></div>
+            </div>
+          </article>}
+          {activeNav === 'Dashboard' && <footer className="dashboard-footer"><span>AMFO OPERATIONS PLATFORM <i /> ALL SYSTEMS OPERATIONAL</span><span>ROUTE & STATUS TRACKING ACTIVE</span></footer>}
+        </div>
+      </div>
+
+      {showQuoteForm && <QuotationDialog routes={routes} customers={customerAccounts} onClose={() => setShowQuoteForm(false)} onSubmit={addQuote} />}
+      {showAccountForm && <AccountDialog onClose={() => setShowAccountForm(false)} onSubmit={createCustomerAccount} />}
+      {showProfileEditor && <ProfileEditor user={user} onClose={() => setShowProfileEditor(false)} onSave={onProfileUpdate} />}
+      {selectedShipmentQuote && <ShipmentStatusDialog quote={selectedShipmentQuote} onClose={() => setSelectedShipmentQuote(null)} onUpdateStatus={updateShipmentStatus} />}
+      {selectedQuote && <QuotationDetailModal quote={selectedQuote} onClose={() => setSelectedQuote(null)} onUpdateStatus={updateQuoteStatus} />}
+      {trackingQuote && <RouteTrackerModal quote={trackingQuote} onClose={() => setTrackingQuote(null)} />}
+    </main>
+  )
+}
+
+function App() {
+  const [user, setUser] = useState(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [authError, setAuthError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    apiRequest('/api/auth/me', { signal: controller.signal })
+      .then((result) => setUser(result.user))
+      .catch((error) => {
+        if (error.name !== 'AbortError' && error.status !== 401) {
+          setAuthError(error.message)
+        }
+      })
+      .finally(() => setIsLoading(false))
+    return () => controller.abort()
+  }, [])
+
+  async function signOut() {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' })
+    } catch (error) {
+      if (error.status !== 401) throw error
+    }
+    setUser(null)
+  }
+
+  async function updateProfile(profile) {
+    const result = await apiRequest('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(profile),
+    })
+    setUser(result.user)
+  }
+
+  if (isLoading) {
+    return <main className="auth-loading" role="status">Connecting to AMFO…</main>
+  }
+
+  return user
+    ? user.role === 'admin'
+      ? <Dashboard user={user} onLogout={signOut} onProfileUpdate={updateProfile} />
+      : <CustomerPortal user={user} onLogout={signOut} onProfileUpdate={updateProfile} />
+    : <Login initialError={authError} onLogin={(authenticatedUser) => { setUser(authenticatedUser); setAuthError('') }} />
+}
+
+export default App

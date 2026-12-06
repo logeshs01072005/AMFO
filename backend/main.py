@@ -1,0 +1,1037 @@
+import logging
+import os
+import smtplib
+from contextlib import asynccontextmanager
+from email.message import EmailMessage
+
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
+
+from app.agents.pricing_agent import PricingAgent
+from app.agents.route_agents import RouteAgent
+from app.services.quotation_services import QuotationService
+from app.auth import (
+    SESSION_SECRET,
+    authenticate_user,
+    create_captcha_challenge,
+    create_password_reset_token,
+    create_quotation,
+    create_user,
+    change_password_by_email,
+    get_current_admin,
+    get_current_user,
+    get_user_by_email,
+    initialize_auth_database,
+    list_quotations,
+    list_users,
+    reset_user_password,
+    update_user_profile,
+    update_quotation_status,
+    update_shipment_status,
+    delete_user,
+    verify_captcha,
+    verify_password_reset_otp,
+)
+from app import supabase_auth
+from app.models import (
+    AccountRequest,
+    CreateRouteRequest,
+    CreatePricingRequest,
+    LoginRequest,
+    PasswordChangeRequest,
+    PasswordResetRequest,
+    PasswordResetOtpRequest,
+    ProfileUpdateRequest,
+    PricingInput,
+    QuotationRequest,
+    QuoteRequest,
+    RouteRequest,
+    RouteInput,
+    UpdateQuoteStatusRequest,
+    UpdateShipmentStatusRequest,
+)
+
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    initialize_auth_database()
+    yield
+
+
+app = FastAPI(
+    title="Agentic Maritime Brokerage Platform",
+    description="AI-powered maritime freight quotation platform",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+session_secure = os.environ.get("COOKIE_SECURE", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    session_cookie="amfo_session",
+    max_age=12 * 60 * 60,
+    same_site="lax",
+    https_only=session_secure,
+)
+
+allowed_origins = [
+    origin.strip()
+    for origin in os.environ.get(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+route_agent = RouteAgent()
+pricing_agent = PricingAgent()
+quotation_service = QuotationService(route_agent, pricing_agent)
+
+
+def _start_session(request: Request, user: dict):
+    request.session.clear()
+    request.session.update(
+        {"user_id": user["id"], "email": user["email"], "role": user["role"]}
+    )
+
+
+def _validate_captcha(challenge_id: str, answer: str):
+    if not verify_captcha(challenge_id, answer):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CAPTCHA answer is incorrect or expired. Try a new challenge.",
+        )
+
+
+def _validate_supabase_password(password: str):
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Passwords must be no longer than 72 bytes when using Supabase.",
+        )
+
+
+def _supabase_http_error(error: Exception):
+    if isinstance(error, supabase_auth.SupabaseAuthError):
+        if error.status_code in {400, 401, 403, 404, 422}:
+            return HTTPException(
+                status_code=error.status_code,
+                detail="Supabase authentication request failed.",
+            )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Authentication service is unavailable. Try again later.",
+    )
+
+
+def _create_supabase_user_with_profile(
+    email: str,
+    password: str,
+    full_name: str,
+    profile: dict | None = None,
+):
+    supabase_user = supabase_auth.create_user(email, password, full_name)
+    try:
+        user = create_user(email, password, full_name, profile)
+    except Exception:
+        try:
+            supabase_auth.delete_user(supabase_user["id"])
+        except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError):
+            logger.exception("Could not roll back Supabase user after profile creation failed.")
+        raise
+    return user
+
+
+def _send_password_reset_email(email: str, otp: str):
+    host = os.environ.get("SMTP_HOST", "").strip()
+    username = os.environ.get("SMTP_USERNAME", "").strip()
+    password = os.environ.get("SMTP_PASSWORD", "")
+    sender = os.environ.get("SMTP_FROM_EMAIL", username).strip()
+    missing_settings = [
+        setting
+        for setting, value in (
+            ("SMTP_HOST", host),
+            ("SMTP_USERNAME", username),
+            ("SMTP_PASSWORD", password),
+            ("SMTP_FROM_EMAIL", sender),
+        )
+        if not value
+    ]
+    if missing_settings:
+        raise RuntimeError(
+            "Password reset email is not configured. Missing settings: "
+            + ", ".join(missing_settings)
+            + "."
+        )
+
+    try:
+        port = int(os.environ.get("SMTP_PORT", "587"))
+    except ValueError as error:
+        raise RuntimeError("SMTP_PORT must be a valid port number.") from error
+    use_ssl = os.environ.get("SMTP_USE_SSL", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+    message = EmailMessage()
+    message["Subject"] = "Your AMFO password reset code"
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(
+        f"Your AMFO password reset code is {otp}.\n\n"
+        "This code expires in 10 minutes. If you did not request a password "
+        "reset, you can ignore this email."
+    )
+
+    smtp_class = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    with smtp_class(host, port, timeout=10) as smtp:
+        if not use_ssl:
+            smtp.starttls()
+        smtp.login(username, password)
+        smtp.send_message(message)
+
+
+def _quote_response(
+    quote: dict,
+    pricing_result: dict | None = None,
+    include_pricing_details: bool = False,
+):
+    route = route_agent.get_route(quote["route_id"])
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Route {quote['route_id']} is no longer available.",
+        )
+
+    if pricing_result is None:
+        pricing_result = quotation_service.price_route(
+            route_id=route["route_id"],
+            base_freight=route["base_freight_usd"],
+            containers=quote["containers"],
+        )
+
+    response = {
+        "id": quote["id"],
+        "quote_number": f"Q-{quote['id']:04d}",
+        "customer_name": quote["customer_name"],
+        "customer_email": quote["customer_email"],
+        "route_id": route["route_id"],
+        "origin": route["origin"],
+        "destination": route["destination"],
+        "origin_port": route["origin_port"],
+        "destination_port": route["destination_port"],
+        "cargo_type": quote["cargo_type"],
+        "containers": quote["containers"],
+        "status": quote["status"],
+        "shipment_status": quote["shipment_status"],
+        "shipment_status_updated_at": quote["shipment_status_updated_at"],
+        "created_at": quote["created_at"],
+        "base_freight_usd_per_container": route["base_freight_usd"],
+        "estimated_total_freight_usd": round(
+            route["base_freight_usd"] * quote["containers"], 2
+        ),
+        "transit_days": route["transit_days"],
+        "distance_nm": route["distance_nm"],
+        "carrier": route["carrier"],
+        "transshipments": route["transshipments"],
+        "via_ports": route["via_ports"],
+        "service_frequency": route["service_frequency"],
+        "schedule_reliability_pct": route["schedule_reliability_pct"],
+        "estimated_co2_kg_per_container": route["estimated_co2_kg_per_container"],
+        "price_basis": route["price_basis"],
+        "data_status": route["data_status"],
+    }
+    response["pricing_status"] = pricing_result["status"]
+    if pricing_result["status"] != "success":
+        response["pricing_error"] = (
+            pricing_result.get("message", "Pricing is unavailable for this route.")
+            if include_pricing_details
+            else "A final price is not available for this route."
+        )
+        return response
+
+    response.update(
+        {
+            "pricing": pricing_result["pricing"],
+            "margin": dict(pricing_result["margin"]),
+            "total_cost_usd": pricing_result["quotation"]["total_cost_usd"],
+            "selling_price_per_container_usd": (
+                pricing_result["margin"]["selling_price_per_container_usd"]
+            ),
+            "total_quotation_usd": (
+                pricing_result["quotation"]["total_quotation_usd"]
+            ),
+        }
+    )
+    response["margin"].pop("profit_per_container_usd", None)
+    if include_pricing_details:
+        response["total_profit_usd"] = (
+            pricing_result["quotation"]["total_profit_usd"]
+        )
+    return response
+
+
+@app.get("/")
+def home():
+    return {
+        "message": "Agentic Maritime Brokerage API is running",
+        "project": "Maritime Freight Quotation Platform",
+        "milestone": "Milestone 1 - Route Intelligence",
+    }
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, request: Request):
+    _validate_captcha(payload.captcha_challenge_id, payload.captcha_answer)
+    if supabase_auth.is_configured():
+        try:
+            supabase_auth.sign_in(str(payload.email), payload.password)
+            user = get_user_by_email(str(payload.email))
+        except supabase_auth.SupabaseAuthError as error:
+            if error.status_code not in {400, 401}:
+                raise _supabase_http_error(error) from error
+            user = authenticate_user(str(payload.email), payload.password)
+            if user is not None:
+                _validate_supabase_password(payload.password)
+                try:
+                    supabase_user, created = supabase_auth.ensure_user(
+                        str(payload.email),
+                        password=payload.password,
+                        full_name=user["full_name"],
+                    )
+                    if not created:
+                        supabase_auth.set_user_password(
+                            supabase_user["id"],
+                            payload.password,
+                        )
+                    supabase_auth.sign_in(str(payload.email), payload.password)
+                except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as migration_error:
+                    raise _supabase_http_error(migration_error) from migration_error
+        except supabase_auth.SupabaseUnavailableError as error:
+            raise _supabase_http_error(error) from error
+    else:
+        user = authenticate_user(str(payload.email), payload.password)
+
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    _start_session(request, user)
+    return {"user": user}
+
+
+@app.get("/api/auth/captcha")
+def issue_captcha():
+    return create_captcha_challenge()
+
+
+@app.post("/api/auth/forgot-password")
+def request_password_reset(payload: PasswordResetRequest):
+    _validate_captcha(payload.captcha_challenge_id, payload.captcha_answer)
+    if supabase_auth.is_configured():
+        user = get_user_by_email(str(payload.email))
+        if user is not None:
+            try:
+                supabase_auth.ensure_user(
+                    user["email"],
+                    full_name=user["full_name"],
+                )
+                supabase_auth.send_recovery_email(user["email"])
+            except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
+                logger.exception("Could not request a Supabase password reset email.")
+                raise _supabase_http_error(error) from error
+        return {
+            "message": "If an account exists for that email, a reset code has been sent."
+        }
+
+    reset = create_password_reset_token(str(payload.email))
+    if reset is not None:
+        try:
+            _send_password_reset_email(reset["email"], reset["otp"])
+        except (OSError, RuntimeError, smtplib.SMTPException) as error:
+            logger.exception("Could not send a password reset email.")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not send a password reset email. Try again later.",
+            ) from error
+    return {
+        "message": "If an account exists for that email, a reset code has been sent."
+    }
+
+
+@app.post("/api/auth/verify-reset-otp")
+def verify_reset_otp(payload: PasswordResetOtpRequest):
+    if supabase_auth.is_configured():
+        try:
+            result = supabase_auth.verify_recovery_otp(str(payload.email), payload.otp)
+        except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
+            if isinstance(error, supabase_auth.SupabaseAuthError) and error.status_code in {400, 401, 422}:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The reset code is incorrect, expired, or has been used.",
+                ) from error
+            raise _supabase_http_error(error) from error
+        verified_email = result.get("user", {}).get("email", "")
+        access_token = result.get("access_token")
+        if verified_email.strip().lower() != str(payload.email).strip().lower() or not access_token:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The reset code is incorrect, expired, or has been used.",
+            )
+        return {"token": access_token, "email": verified_email}
+
+    token = verify_password_reset_otp(str(payload.email), payload.otp)
+    if token is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The reset code is incorrect, expired, or has been used.",
+        )
+    return {"token": token}
+
+
+@app.post("/api/auth/reset-password")
+def reset_password(payload: PasswordChangeRequest):
+    if supabase_auth.is_configured():
+        _validate_supabase_password(payload.password)
+        try:
+            updated_user = supabase_auth.update_password(payload.token, payload.password)
+        except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
+            if isinstance(error, supabase_auth.SupabaseAuthError) and error.status_code in {400, 401, 403}:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="The password reset session is invalid or expired. Request a new code.",
+                ) from error
+            raise _supabase_http_error(error) from error
+        email = updated_user.get("email", "")
+        if not email or not change_password_by_email(email, payload.password):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The password reset session is invalid or expired. Request a new code.",
+            )
+        return {"message": "Password updated. You can now sign in."}
+
+    if not reset_user_password(payload.token, payload.password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The password reset session is invalid or expired. Request a new code.",
+        )
+    return {"message": "Password updated. You can now sign in."}
+
+
+@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
+def register(payload: AccountRequest, request: Request):
+    _validate_captcha(payload.captcha_challenge_id, payload.captcha_answer)
+    full_name = payload.full_name.strip()
+    if len(full_name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Enter your full name.",
+        )
+    if supabase_auth.is_configured():
+        _validate_supabase_password(payload.password)
+        if get_user_by_email(str(payload.email)) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email already exists.",
+            )
+        try:
+            user = _create_supabase_user_with_profile(
+                str(payload.email),
+                payload.password,
+                full_name,
+                payload.model_dump(
+                    exclude={"full_name", "email", "password", "captcha_challenge_id", "captcha_answer"}
+                ),
+            )
+        except supabase_auth.SupabaseAuthError as error:
+            if error.status_code in {400, 422}:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email already exists.",
+                ) from error
+            raise _supabase_http_error(error) from error
+        except supabase_auth.SupabaseUnavailableError as error:
+            raise _supabase_http_error(error) from error
+    else:
+        user = create_user(
+            str(payload.email),
+            payload.password,
+            full_name,
+            payload.model_dump(
+                exclude={
+                    "full_name",
+                    "email",
+                    "password",
+                    "captcha_challenge_id",
+                    "captcha_answer",
+                }
+            ),
+        )
+    _start_session(request, user)
+    return {"user": user}
+
+
+@app.get("/api/auth/me")
+def current_user_endpoint(user: dict = Depends(get_current_user)):
+    return {"user": user}
+
+
+@app.patch("/api/auth/profile")
+def edit_profile(
+    payload: ProfileUpdateRequest,
+    user: dict = Depends(get_current_user),
+):
+    updates = payload.model_dump(exclude_unset=True)
+    if not updates:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Update at least one profile field.",
+        )
+    return {"user": update_user_profile(user["id"], updates)}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, _user: dict = Depends(get_current_user)):
+    request.session.clear()
+    return {"status": "signed_out"}
+
+
+@app.get("/api/routes")
+def list_routes(user: dict = Depends(get_current_user)):
+    routes = []
+    for route in route_agent.list_routes():
+        pricing_result = quotation_service.price_route(
+            route_id=route["route_id"],
+            base_freight=route["base_freight_usd"],
+            containers=1,
+        )
+        priced_route = {
+            **route,
+            "pricing_status": pricing_result["status"],
+        }
+        if pricing_result["status"] == "success":
+            priced_route.update(
+                {
+                    "pricing": pricing_result["pricing"],
+                    "margin": pricing_result["margin"],
+                    "selling_price_per_container_usd": (
+                        pricing_result["margin"][
+                            "selling_price_per_container_usd"
+                        ]
+                    ),
+                    "total_cost_usd": (
+                        pricing_result["quotation"]["total_cost_usd"]
+                    ),
+                    "total_profit_usd": (
+                        pricing_result["quotation"]["total_profit_usd"]
+                    ),
+                    "total_quotation_usd": (
+                        pricing_result["quotation"]["total_quotation_usd"]
+                    ),
+                }
+            )
+        else:
+            priced_route["pricing_error"] = pricing_result.get(
+                "message",
+                "Pricing is unavailable for this route.",
+            )
+        if user["role"] != "admin":
+            if pricing_result["status"] == "success":
+                priced_route["margin"] = dict(priced_route["margin"])
+                priced_route["margin"].pop("profit_per_container_usd", None)
+            priced_route.pop("total_profit_usd", None)
+            if pricing_result["status"] != "success":
+                priced_route["pricing_error"] = (
+                    "A final price is not available for this route."
+                )
+        routes.append(priced_route)
+    return {"routes": routes}
+
+
+@app.post("/api/admin/routes", status_code=status.HTTP_201_CREATED)
+def admin_create_route(
+    payload: CreateRouteRequest,
+    _user: dict = Depends(get_current_admin),
+):
+    try:
+        route = route_agent.add_route(payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    return {"route": route}
+
+
+@app.put("/api/admin/routes/{route_id}")
+def admin_update_route(
+    route_id: str,
+    payload: RouteInput,
+    _user: dict = Depends(get_current_admin),
+):
+    try:
+        route = route_agent.update_route(route_id, payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found.",
+        )
+    return {"route": route}
+
+
+@app.delete("/api/admin/routes/{route_id}")
+def admin_delete_route(
+    route_id: str,
+    _user: dict = Depends(get_current_admin),
+):
+    if any(quote["route_id"] == route_id for quote in list_quotations()):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This route is used by existing quotations and cannot be deleted.",
+        )
+    if not route_agent.delete_route(route_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found.",
+        )
+    return {"message": "Route deleted successfully."}
+
+
+@app.get("/api/admin/pricing")
+def admin_list_pricing(_user: dict = Depends(get_current_admin)):
+    return {"pricing": pricing_agent.list_pricing()}
+
+
+@app.post("/api/admin/pricing", status_code=status.HTTP_201_CREATED)
+def admin_create_pricing(
+    payload: CreatePricingRequest,
+    _user: dict = Depends(get_current_admin),
+):
+    if route_agent.get_route(payload.route_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The selected route does not exist.",
+        )
+    try:
+        pricing = pricing_agent.add_pricing(payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    return {"pricing": pricing}
+
+
+@app.put("/api/admin/pricing/{pricing_id}")
+def admin_update_pricing(
+    pricing_id: str,
+    payload: PricingInput,
+    _user: dict = Depends(get_current_admin),
+):
+    if route_agent.get_route(payload.route_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The selected route does not exist.",
+        )
+    try:
+        pricing = pricing_agent.update_pricing(
+            pricing_id,
+            payload.model_dump(),
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    if pricing is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pricing record not found.",
+        )
+    return {"pricing": pricing}
+
+
+@app.delete("/api/admin/pricing/{pricing_id}")
+def admin_delete_pricing(
+    pricing_id: str,
+    _user: dict = Depends(get_current_admin),
+):
+    if not pricing_agent.delete_pricing(pricing_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pricing record not found.",
+        )
+    return {"message": "Pricing record deleted successfully."}
+
+
+@app.post("/api/routes/analyze")
+def analyze_route(
+    request: RouteRequest,
+    user: dict = Depends(get_current_user),
+):
+    route_result = route_agent.analyze_route(
+        origin=request.origin,
+        destination=request.destination,
+        cargo_type=request.cargo_type,
+        containers=request.containers,
+    )
+    if user["role"] == "admin" or route_result["status"] != "success":
+        return route_result
+
+    pricing_result = quotation_service.price_route(
+        route_id=route_result["recommended_route"],
+        base_freight=route_result["base_freight_usd"],
+        containers=request.containers,
+    )
+    route_result["pricing_status"] = pricing_result["status"]
+    if pricing_result["status"] == "success":
+        route_result["pricing"] = pricing_result["pricing"]
+        route_result["margin"] = dict(pricing_result["margin"])
+        route_result["margin"].pop("profit_per_container_usd", None)
+        route_result["total_cost_usd"] = (
+            pricing_result["quotation"]["total_cost_usd"]
+        )
+        route_result["selling_price_per_container_usd"] = (
+            pricing_result["margin"]["selling_price_per_container_usd"]
+        )
+        route_result["total_quotation_usd"] = (
+            pricing_result["quotation"]["total_quotation_usd"]
+        )
+    else:
+        route_result["pricing_error"] = (
+            "A final price is not available for this route."
+        )
+    return route_result
+
+
+@app.get("/api/quotations")
+def customer_quotations(user: dict = Depends(get_current_user)):
+    return {
+        "quotations": [
+            _quote_response(quote)
+            for quote in list_quotations(user["id"])
+        ]
+    }
+
+
+@app.post("/api/quotations", status_code=status.HTTP_201_CREATED)
+def request_quotation(
+    payload: QuoteRequest,
+    user: dict = Depends(get_current_user),
+):
+    quotation_user_id = user["id"]
+    customer_name = user["full_name"] or user["email"]
+    if payload.customer_user_id is not None:
+        if user["role"] != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only administrators can create quotations for customers.",
+            )
+        customer = next(
+            (
+                account
+                for account in list_users()
+                if account["id"] == payload.customer_user_id
+                and account["role"] == "user"
+            ),
+            None,
+        )
+        if customer is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="The selected customer account was not found.",
+            )
+        quotation_user_id = customer["id"]
+        customer_name = customer["full_name"] or customer["email"]
+
+    route = route_agent.get_route(payload.route_id)
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The selected route was not found.",
+        )
+
+    pricing_result = quotation_service.price_route(
+        route_id=route["route_id"],
+        base_freight=route["base_freight_usd"],
+        containers=payload.containers,
+    )
+    if pricing_result["status"] != "success":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=pricing_result.get(
+                "message",
+                "Pricing is unavailable for the selected route.",
+            ),
+        )
+
+    if user["role"] == "admin" and payload.customer_name:
+        if payload.customer_user_id is None:
+            customer_name = payload.customer_name.strip() or customer_name
+    quote_id = create_quotation(
+        user_id=quotation_user_id,
+        customer_name=customer_name,
+        route_id=route["route_id"],
+        cargo_type=payload.cargo_type,
+        containers=payload.containers,
+    )
+    quote = next(
+        quote
+        for quote in list_quotations(quotation_user_id)
+        if quote["id"] == quote_id
+    )
+    return _quote_response(
+        quote,
+        pricing_result,
+        include_pricing_details=user["role"] == "admin",
+    )
+
+
+@app.get("/api/admin/quotations")
+def admin_quotations(_user: dict = Depends(get_current_admin)):
+    return {
+        "quotations": [
+            _quote_response(quote, include_pricing_details=True)
+            for quote in list_quotations()
+        ]
+    }
+
+
+@app.get("/api/admin/users")
+def admin_users(_user: dict = Depends(get_current_admin)):
+    return {"users": list_users()}
+
+
+@app.get("/api/admin/users/{user_id}/quotations")
+def admin_user_quotations(user_id: int, _user: dict = Depends(get_current_admin)):
+    return {
+        "quotations": [
+            _quote_response(quote, include_pricing_details=True)
+            for quote in list_quotations(user_id)
+        ]
+    }
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(
+    user_id: int,
+    current_admin: dict = Depends(get_current_admin),
+):
+    if user_id == current_admin["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot delete your own administrator account.",
+        )
+    if supabase_auth.is_configured():
+        local_user = next(
+            (user for user in list_users() if user["id"] == user_id),
+            None,
+        )
+        if local_user is not None:
+            try:
+                supabase_user = supabase_auth.find_user(local_user["email"])
+                if supabase_user is not None:
+                    supabase_auth.delete_user(supabase_user["id"])
+            except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
+                raise _supabase_http_error(error) from error
+    success = delete_user(user_id)
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+    return {"message": "User deleted successfully."}
+
+
+
+@app.post("/api/admin/users", status_code=status.HTTP_201_CREATED)
+def create_customer_account(
+    payload: AccountRequest,
+    _user: dict = Depends(get_current_admin),
+):
+    _validate_captcha(payload.captcha_challenge_id, payload.captcha_answer)
+    full_name = payload.full_name.strip()
+    if len(full_name) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Enter the customer's full name.",
+        )
+    profile = payload.model_dump(
+        exclude={"full_name", "email", "password", "captcha_challenge_id", "captcha_answer"}
+    )
+    if supabase_auth.is_configured():
+        _validate_supabase_password(payload.password)
+        if get_user_by_email(str(payload.email)) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this email already exists.",
+            )
+        try:
+            user = _create_supabase_user_with_profile(
+                str(payload.email),
+                payload.password,
+                full_name,
+                profile,
+            )
+        except supabase_auth.SupabaseAuthError as error:
+            if error.status_code in {400, 422}:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email already exists.",
+                ) from error
+            raise _supabase_http_error(error) from error
+        except supabase_auth.SupabaseUnavailableError as error:
+            raise _supabase_http_error(error) from error
+    else:
+        user = create_user(
+            str(payload.email),
+            payload.password,
+            full_name,
+            profile,
+        )
+    return {"user": user}
+
+
+@app.patch("/api/admin/quotations/{quote_id}/status")
+def admin_update_quotation_status(
+    quote_id: int,
+    payload: UpdateQuoteStatusRequest,
+    _user: dict = Depends(get_current_admin),
+):
+    valid_statuses = {"Pending", "In Review", "Approved", "Verified", "Rejected"}
+    raw_status = payload.status.strip()
+    match = next((s for s in valid_statuses if s.lower() == raw_status.lower()), None)
+    if not match:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Status must be one of: {', '.join(sorted(valid_statuses))}",
+        )
+
+    success = update_quotation_status(quote_id, match)
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Quotation not found.",
+        )
+
+    updated_quote = next((q for q in list_quotations() if q["id"] == quote_id), None)
+    if updated_quote is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Quotation was updated but could not be reloaded.",
+        )
+    return {
+        "message": f"Quotation status updated to {match}",
+        "quotation": _quote_response(
+            updated_quote,
+            None,
+            include_pricing_details=True,
+        ),
+    }
+
+
+@app.patch("/api/admin/quotations/{quote_id}/shipment-status")
+def admin_update_shipment_status(
+    quote_id: int,
+    payload: UpdateShipmentStatusRequest,
+    _user: dict = Depends(get_current_admin),
+):
+    valid_statuses = (
+        "Not booked",
+        "Booked",
+        "Departed origin",
+        "In transit",
+        "Arrived at destination port",
+        "Delivered",
+    )
+    raw_status = payload.status.strip()
+    match = next(
+        (value for value in valid_statuses if value.lower() == raw_status.lower()),
+        None,
+    )
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Shipment status must be one of: {', '.join(valid_statuses)}",
+        )
+
+    success = update_shipment_status(quote_id, match)
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Quotation not found.",
+        )
+
+    updated_quote = next((q for q in list_quotations() if q["id"] == quote_id), None)
+    if updated_quote is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Quotation was updated but could not be reloaded.",
+        )
+    return {
+        "message": f"Shipment status updated to {match}",
+        "quotation": _quote_response(
+            updated_quote,
+            None,
+            include_pricing_details=True,
+        ),
+    }
+
+
+@app.post("/api/quotations/generate")
+def generate_quotation(
+    request: QuotationRequest,
+    user: dict = Depends(get_current_user),
+):
+    result = quotation_service.generate_quotation(
+        origin=request.origin,
+        destination=request.destination,
+        cargo_type=request.cargo_type,
+        containers=request.containers,
+    )
+    if user["role"] == "admin" or result["status"] != "success":
+        return result
+
+    margin = dict(result["margin"])
+    margin.pop("profit_per_container_usd", None)
+    quotation = dict(result["quotation"])
+    quotation.pop("total_profit_usd", None)
+
+    return {
+        "status": "success",
+        "shipment": result["shipment"],
+        "route": result["route"],
+        "pricing": result["pricing"],
+        "margin": margin,
+        "quotation": quotation,
+        "selling_price_per_container_usd": (
+            result["margin"]["selling_price_per_container_usd"]
+        ),
+        "total_quotation_usd": result["quotation"]["total_quotation_usd"],
+        "alternatives": result["alternatives"],
+        "message": result["message"],
+    }
