@@ -10,8 +10,8 @@ The platform features a unified, secure login page at `http://127.0.0.1:5173`. A
 
 | Account Type | Work Email | Password | Access Level |
 | :--- | :--- | :--- | :--- |
-| 🛡️ **Administrator** | `admin@port.com` | `Admin@12345678` | **Full Admin Panel** (all users, verification, route tracking, metrics) |
-| 👤 **Customer / User** | `admin@port1.com` | `User@12345678` | **Customer Portal** (browse routes, search, request quotes, track ETAs) |
+| 🛡️ **Administrator** || **Full Admin Panel** (all users, verification, route tracking, metrics) |
+| 👤 **Customer / User** |  **Customer Portal** (browse routes, search, request quotes, track ETAs) |
 
 *(You can also click **"Create account"** on the login page anytime to register new customer accounts and optionally choose pronouns such as He/Him or She/Her).*
 
@@ -47,7 +47,7 @@ npm run dev
 ## 🌟 Key Features
 
 ### 1. 🛡️ Administrator Panel
-Log in with `admin@port.com` / `Admin@12345678` to access:
+Log in with `` / `` to access:
 - **Date & Operations Overview:**
   - Top bar displays the current day and date without a clock.
   - Dashboard greeting and freight metrics summarize current operations.
@@ -77,7 +77,7 @@ Log in with `admin@port.com` / `Admin@12345678` to access:
 ---
 
 ### 2. 👤 Customer Portal
-Log in with `admin@port1.com` / `User@12345678` to access:
+Log in with `` / `` to access:
 - **Customer Dashboard:**
   - Summary of submitted quotations, requests awaiting review, approved requests, and available routes.
 - **Searchable Route Catalog:**
