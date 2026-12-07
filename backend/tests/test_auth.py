@@ -5,7 +5,6 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -42,30 +41,6 @@ def post_with_captcha(client, path, payload):
 
 
 class AuthenticationTests(unittest.TestCase):
-    def test_password_reset_email_uses_configured_smtp_sender(self):
-        with patch.dict(
-            os.environ,
-            {
-                "SMTP_HOST": "smtp.example.com",
-                "SMTP_PORT": "587",
-                "SMTP_USERNAME": "sender@example.com",
-                "SMTP_PASSWORD": "test-password",
-                "SMTP_FROM_EMAIL": "AMFO <sender@example.com>",
-                "SMTP_USE_SSL": "false",
-            },
-        ):
-            with patch("main.smtplib.SMTP") as smtp_class:
-                main._send_password_reset_email("customer@example.com", "123456")
-
-        smtp_class.assert_called_once_with("smtp.example.com", 587, timeout=10)
-        smtp = smtp_class.return_value.__enter__.return_value
-        smtp.starttls.assert_called_once_with()
-        smtp.login.assert_called_once_with("sender@example.com", "test-password")
-        message = smtp.send_message.call_args.args[0]
-        self.assertEqual(message["From"], "AMFO <sender@example.com>")
-        self.assertEqual(message["To"], "customer@example.com")
-        self.assertIn("123456", message.get_content())
-
     def remove_pricing_for_route(self, route_id):
         agent = main.pricing_agent
         original_pricing = agent.pricing
@@ -810,136 +785,258 @@ class AuthenticationTests(unittest.TestCase):
             )
             self.assertEqual(client.get("/api/admin/quotations").status_code, 403)
 
-    def test_password_reset_requires_email_and_captcha(self):
+    def test_phone_profile_remains_contact_information_only(self):
         with TestClient(main.app) as client:
             registration = post_with_captcha(
                 client,
                 "/api/auth/register",
                 {
-                    "full_name": "Reset Customer",
-                    "email": "reset-customer@example.com",
+                    "full_name": "Phone Customer",
+                    "email": "phone-customer@example.com",
+                    "phone": "+14155550991",
+                    "password": "customer-password-2026",
+                },
+            )
+            self.assertEqual(registration.status_code, 201)
+            self.assertEqual(registration.json()["user"]["phone"], "+14155550991")
+            self.assertNotIn("phone_verified", registration.json()["user"])
+
+            updated = client.patch(
+                "/api/auth/profile",
+                json={"phone": "+14155550124"},
+            )
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["user"]["phone"], "+14155550124")
+
+    def test_legacy_sms_state_is_removed_and_email_recovery_routes_exist(self):
+        main.initialize_auth_database()
+        with auth.database_connection() as connection:
+            user_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(users)")
+            }
+            if "phone_verified" not in user_columns:
+                connection.execute(
+                    "ALTER TABLE users ADD COLUMN phone_verified INTEGER NOT NULL DEFAULT 0"
+                )
+            for table in (
+                "password_reset_tokens",
+                "phone_verification_challenges",
+                "sms_send_log",
+            ):
+                connection.execute(
+                    f"CREATE TABLE IF NOT EXISTS {table} (id INTEGER PRIMARY KEY)"
+                )
+            connection.commit()
+
+        with TestClient(main.app) as client:
+            for path in (
+                "/api/auth/phone/send-verification-code",
+                "/api/auth/phone/verify-code",
+                "/api/auth/verify-reset-otp",
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(client.post(path).status_code, 404)
+            self.assertIn("/api/auth/forgot-password", main.app.openapi()["paths"])
+            self.assertIn("/api/auth/reset-password", main.app.openapi()["paths"])
+
+        with auth.database_connection() as connection:
+            tables = {
+                row["name"]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+        self.assertNotIn("password_reset_tokens", tables)
+        self.assertNotIn("phone_verification_challenges", tables)
+        self.assertNotIn("sms_send_log", tables)
+        with auth.database_connection() as connection:
+            user_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(users)")
+            }
+        self.assertNotIn("phone_verified", user_columns)
+
+    def test_password_reset_email_otp_changes_local_and_supabase_password(self):
+        email = "email-reset@example.com"
+        with TestClient(main.app) as client:
+            registration = post_with_captcha(
+                client,
+                "/api/auth/register",
+                {
+                    "full_name": "Email Reset Customer",
+                    "email": email,
                     "password": "customer-password-2026",
                 },
             )
             self.assertEqual(registration.status_code, 201)
             client.post("/api/auth/logout")
 
-            with patch.object(main, "_send_password_reset_email") as send_email:
-                unknown_email = post_with_captcha(
-                    client,
-                    "/api/auth/forgot-password",
-                    {"email": "unknown-reset@example.com"},
-                )
-                self.assertEqual(unknown_email.status_code, 200)
-                self.assertFalse(send_email.called)
-
-                reset_requested = post_with_captcha(
-                    client,
-                    "/api/auth/forgot-password",
-                    {"email": "reset-customer@example.com"},
-                )
-                self.assertEqual(reset_requested.status_code, 200)
-                self.assertTrue(send_email.called)
-                otp = send_email.call_args.args[1]
-
-            invalid_otp = client.post(
-                "/api/auth/verify-reset-otp",
-                json={
-                    "email": "reset-customer@example.com",
-                    "otp": "000000" if otp != "000000" else "000001",
-                },
-            )
-            self.assertEqual(invalid_otp.status_code, 400)
-
-            verified = client.post(
-                "/api/auth/verify-reset-otp",
-                json={"email": "reset-customer@example.com", "otp": otp},
-            )
-            self.assertEqual(verified.status_code, 200)
-            reset_token = verified.json()["token"]
-
-            reset = client.post(
-                "/api/auth/reset-password",
-                json={
-                    "token": reset_token,
-                    "password": "replacement-password-2026",
-                },
-            )
-            self.assertEqual(reset.status_code, 200)
-            reused_token = client.post(
-                "/api/auth/reset-password",
-                json={
-                    "token": reset_token,
-                    "password": "another-replacement-password-2026",
-                },
-            )
-            self.assertEqual(reused_token.status_code, 400)
-            login = post_with_captcha(
-                client,
-                "/api/auth/login",
+            with patch.dict(
+                os.environ,
                 {
-                    "email": "reset-customer@example.com",
-                    "password": "replacement-password-2026",
+                    "GMAIL_USER": "amfo.test@gmail.com",
+                    "GMAIL_APP_PASSWORD": "test-app-password",
                 },
-            )
-            self.assertEqual(login.status_code, 200)
-
-    def test_supabase_password_reset_updates_supabase_and_local_profile(self):
-        email = "supabase-reset-customer@example.com"
-        with TestClient(main.app) as client:
-            auth.create_user(
-                email,
-                "original-password-2026",
-                "Supabase Reset Customer",
-            )
-
-            with patch.object(main.supabase_auth, "is_configured", return_value=True), patch.object(
-                main.supabase_auth, "ensure_user", return_value=({}, False)
-            ) as ensure_user, patch.object(
-                main.supabase_auth, "send_recovery_email"
-            ) as send_recovery_email:
-                requested = post_with_captcha(
-                    client,
+            ), patch.object(main, "_send_password_reset_email") as send_email:
+                requested = client.post(
                     "/api/auth/forgot-password",
-                    {"email": email},
+                    json={"email": email},
                 )
-            self.assertEqual(requested.status_code, 200)
-            ensure_user.assert_called_once()
-            send_recovery_email.assert_called_once_with(email)
+                self.assertEqual(requested.status_code, 200)
+                self.assertIn("If an account exists", requested.json()["message"])
+                send_email.assert_called_once()
+                sent_email, otp = send_email.call_args.args
+                self.assertEqual(sent_email, email)
+                self.assertRegex(otp, r"^\d{6}$")
 
+                repeated = client.post(
+                    "/api/auth/forgot-password",
+                    json={"email": email},
+                )
+                self.assertEqual(repeated.status_code, 429)
+
+            new_password = "replacement-password-2026"
             with patch.object(main.supabase_auth, "is_configured", return_value=True), patch.object(
                 main.supabase_auth,
-                "verify_recovery_otp",
-                return_value={
-                    "access_token": "supabase-recovery-access-token",
-                    "user": {"email": email},
-                },
-            ):
-                verified = client.post(
-                    "/api/auth/verify-reset-otp",
-                    json={"email": email, "otp": "123456"},
-                )
-            self.assertEqual(verified.status_code, 200)
-
-            new_password = "new-supabase-password-2026"
-            with patch.object(main.supabase_auth, "is_configured", return_value=True), patch.object(
-                main.supabase_auth,
-                "update_password",
-                return_value={"email": email},
-            ) as update_password:
+                "ensure_user",
+                return_value=({"id": "supabase-user-id"}, False),
+            ), patch.object(main.supabase_auth, "set_user_password") as set_password:
                 reset = client.post(
                     "/api/auth/reset-password",
                     json={
-                        "token": verified.json()["token"],
-                        "password": new_password,
+                        "email": email,
+                        "otp": otp,
+                        "new_password": new_password,
                     },
                 )
             self.assertEqual(reset.status_code, 200)
-            update_password.assert_called_once_with(
-                "supabase-recovery-access-token",
-                new_password,
-            )
+            set_password.assert_called_once_with("supabase-user-id", new_password)
             self.assertIsNotNone(auth.authenticate_user(email, new_password))
+            self.assertIsNone(
+                auth.authenticate_user(email, "customer-password-2026")
+            )
+
+    def test_password_reset_email_uses_gmail_ssl_credentials(self):
+        with patch.dict(
+            os.environ,
+            {
+                "GMAIL_USER": "amfo.test@gmail.com",
+                "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop",
+            },
+        ), patch.object(main.smtplib, "SMTP_SSL") as smtp_ssl:
+            main._send_password_reset_email("customer@example.com", "042681")
+
+        smtp_ssl.assert_called_once()
+        self.assertEqual(smtp_ssl.call_args.args[:2], ("smtp.gmail.com", 465))
+        server = smtp_ssl.return_value.__enter__.return_value
+        server.login.assert_called_once_with("amfo.test@gmail.com", "abcdefghijklmnop")
+        message = server.send_message.call_args.args[0]
+        self.assertEqual(message["To"], "customer@example.com")
+        self.assertIn("042681", message.get_content())
+
+    def test_password_reset_otp_expires_after_five_minutes(self):
+        email = "expired-reset@example.com"
+        with TestClient(main.app) as client:
+            registration = post_with_captcha(
+                client,
+                "/api/auth/register",
+                {
+                    "full_name": "Expired Reset Customer",
+                    "email": email,
+                    "password": "customer-password-2026",
+                },
+            )
+            self.assertEqual(registration.status_code, 201)
+            client.post("/api/auth/logout")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "GMAIL_USER": "amfo.test@gmail.com",
+                    "GMAIL_APP_PASSWORD": "test-app-password",
+                },
+            ), patch.object(
+                main,
+                "_send_password_reset_email",
+            ), patch("app.auth.time.monotonic", return_value=1000):
+                requested = client.post(
+                    "/api/auth/forgot-password",
+                    json={"email": email},
+                )
+                self.assertEqual(requested.status_code, 200)
+                challenge = auth._password_reset_otps[email]
+                self.assertEqual(challenge.expires_at, 1300)
+
+            expired = client.post(
+                "/api/auth/reset-password",
+                json={
+                    "email": email,
+                    "otp": challenge.code,
+                    "new_password": "replacement-password-2026",
+                },
+            )
+            self.assertEqual(expired.status_code, 400)
+
+    def test_password_reset_hides_unknown_accounts_and_limits_otp_attempts(self):
+        email = "attempt-limit@example.com"
+        with TestClient(main.app) as client:
+            registration = post_with_captcha(
+                client,
+                "/api/auth/register",
+                {
+                    "full_name": "OTP Attempt Customer",
+                    "email": email,
+                    "password": "customer-password-2026",
+                },
+            )
+            self.assertEqual(registration.status_code, 201)
+            client.post("/api/auth/logout")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "GMAIL_USER": "amfo.test@gmail.com",
+                    "GMAIL_APP_PASSWORD": "test-app-password",
+                },
+            ), patch.object(main, "_send_password_reset_email") as send_email:
+                unknown = client.post(
+                    "/api/auth/forgot-password",
+                    json={"email": "not-registered@example.com"},
+                )
+                self.assertEqual(unknown.status_code, 200)
+                self.assertFalse(send_email.called)
+
+                requested = client.post(
+                    "/api/auth/forgot-password",
+                    json={"email": email},
+                )
+                self.assertEqual(requested.status_code, 200)
+                otp = send_email.call_args.args[1]
+
+            wrong_otp = "000000" if otp != "000000" else "000001"
+            for _ in range(3):
+                rejected = client.post(
+                    "/api/auth/reset-password",
+                    json={
+                        "email": email,
+                        "otp": wrong_otp,
+                        "new_password": "replacement-password-2026",
+                    },
+                )
+                self.assertEqual(rejected.status_code, 400)
+            correct_after_lockout = client.post(
+                "/api/auth/reset-password",
+                json={
+                    "email": email,
+                    "otp": otp,
+                    "new_password": "replacement-password-2026",
+                },
+            )
+            self.assertEqual(correct_after_lockout.status_code, 400)
+            self.assertIsNone(
+                auth.authenticate_user(email, "replacement-password-2026")
+            )
 
     def test_z_admin_credentials_can_be_rotated(self):
         with TestClient(main.app) as client:

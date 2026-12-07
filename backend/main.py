@@ -1,12 +1,17 @@
 import logging
 import os
 import smtplib
+import ssl
 from contextlib import asynccontextmanager
 from email.message import EmailMessage
+from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from app.agents.pricing_agent import PricingAgent
 from app.agents.route_agents import RouteAgent
@@ -15,23 +20,24 @@ from app.auth import (
     SESSION_SECRET,
     authenticate_user,
     create_captcha_challenge,
-    create_password_reset_token,
+    create_password_reset_otp,
     create_quotation,
     create_user,
-    change_password_by_email,
+    consume_password_reset_otp,
     get_current_admin,
     get_current_user,
     get_user_by_email,
     initialize_auth_database,
     list_quotations,
     list_users,
-    reset_user_password,
+    hash_password_bcrypt,
+    invalidate_password_reset_otp,
     update_user_profile,
+    update_user_password,
     update_quotation_status,
     update_shipment_status,
     delete_user,
     verify_captcha,
-    verify_password_reset_otp,
 )
 from app import supabase_auth
 from app.models import (
@@ -39,9 +45,8 @@ from app.models import (
     CreateRouteRequest,
     CreatePricingRequest,
     LoginRequest,
-    PasswordChangeRequest,
-    PasswordResetRequest,
     PasswordResetOtpRequest,
+    PasswordResetRequest,
     ProfileUpdateRequest,
     PricingInput,
     QuotationRequest,
@@ -54,6 +59,14 @@ from app.models import (
 
 
 logger = logging.getLogger(__name__)
+
+PASSWORD_RESET_MESSAGE = (
+    "If an account exists for that email, a password reset code has been sent."
+)
+
+
+class PasswordResetEmailConfigurationError(RuntimeError):
+    pass
 
 
 @asynccontextmanager
@@ -87,7 +100,7 @@ allowed_origins = [
     origin.strip()
     for origin in os.environ.get(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173",
+        "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173",
     ).split(",")
     if origin.strip()
 ]
@@ -127,8 +140,42 @@ def _validate_supabase_password(password: str):
         )
 
 
+def _send_password_reset_email(email: str, otp: str):
+    gmail_user = os.environ.get("GMAIL_USER", "").strip()
+    gmail_app_password = "".join(
+        os.environ.get("GMAIL_APP_PASSWORD", "").split()
+    )
+    if not gmail_user or not gmail_app_password:
+        raise PasswordResetEmailConfigurationError(
+            "Set GMAIL_USER and GMAIL_APP_PASSWORD in backend/.env."
+        )
+
+    message = EmailMessage()
+    message["Subject"] = "AMFO password reset code"
+    message["From"] = gmail_user
+    message["To"] = email
+    message.set_content(
+        f"Your AMFO password reset code is {otp}.\n\n"
+        "This code expires in 5 minutes. If you did not request a password "
+        "reset, you can ignore this email."
+    )
+    with smtplib.SMTP_SSL(
+        "smtp.gmail.com",
+        465,
+        context=ssl.create_default_context(),
+        timeout=15,
+    ) as server:
+        server.login(gmail_user, gmail_app_password)
+        server.send_message(message)
+
+
 def _supabase_http_error(error: Exception):
     if isinstance(error, supabase_auth.SupabaseAuthError):
+        if error.status_code == 429:
+            return HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many requests. Please wait a minute before trying again.",
+            )
         if error.status_code in {400, 401, 403, 404, 422}:
             return HTTPException(
                 status_code=error.status_code,
@@ -156,56 +203,6 @@ def _create_supabase_user_with_profile(
             logger.exception("Could not roll back Supabase user after profile creation failed.")
         raise
     return user
-
-
-def _send_password_reset_email(email: str, otp: str):
-    host = os.environ.get("SMTP_HOST", "").strip()
-    username = os.environ.get("SMTP_USERNAME", "").strip()
-    password = os.environ.get("SMTP_PASSWORD", "")
-    sender = os.environ.get("SMTP_FROM_EMAIL", username).strip()
-    missing_settings = [
-        setting
-        for setting, value in (
-            ("SMTP_HOST", host),
-            ("SMTP_USERNAME", username),
-            ("SMTP_PASSWORD", password),
-            ("SMTP_FROM_EMAIL", sender),
-        )
-        if not value
-    ]
-    if missing_settings:
-        raise RuntimeError(
-            "Password reset email is not configured. Missing settings: "
-            + ", ".join(missing_settings)
-            + "."
-        )
-
-    try:
-        port = int(os.environ.get("SMTP_PORT", "587"))
-    except ValueError as error:
-        raise RuntimeError("SMTP_PORT must be a valid port number.") from error
-    use_ssl = os.environ.get("SMTP_USE_SSL", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-
-    message = EmailMessage()
-    message["Subject"] = "Your AMFO password reset code"
-    message["From"] = sender
-    message["To"] = email
-    message.set_content(
-        f"Your AMFO password reset code is {otp}.\n\n"
-        "This code expires in 10 minutes. If you did not request a password "
-        "reset, you can ignore this email."
-    )
-
-    smtp_class = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
-    with smtp_class(host, port, timeout=10) as smtp:
-        if not use_ssl:
-            smtp.starttls()
-        smtp.login(username, password)
-        smtp.send_message(message)
 
 
 def _quote_response(
@@ -346,93 +343,90 @@ def issue_captcha():
 
 @app.post("/api/auth/forgot-password")
 def request_password_reset(payload: PasswordResetRequest):
-    _validate_captcha(payload.captcha_challenge_id, payload.captcha_answer)
-    if supabase_auth.is_configured():
-        user = get_user_by_email(str(payload.email))
-        if user is not None:
-            try:
-                supabase_auth.ensure_user(
-                    user["email"],
-                    full_name=user["full_name"],
-                )
-                supabase_auth.send_recovery_email(user["email"])
-            except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
-                logger.exception("Could not request a Supabase password reset email.")
-                raise _supabase_http_error(error) from error
-        return {
-            "message": "If an account exists for that email, a reset code has been sent."
-        }
-
-    reset = create_password_reset_token(str(payload.email))
-    if reset is not None:
-        try:
-            _send_password_reset_email(reset["email"], reset["otp"])
-        except (OSError, RuntimeError, smtplib.SMTPException) as error:
-            logger.exception("Could not send a password reset email.")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Could not send a password reset email. Try again later.",
-            ) from error
-    return {
-        "message": "If an account exists for that email, a reset code has been sent."
-    }
-
-
-@app.post("/api/auth/verify-reset-otp")
-def verify_reset_otp(payload: PasswordResetOtpRequest):
-    if supabase_auth.is_configured():
-        try:
-            result = supabase_auth.verify_recovery_otp(str(payload.email), payload.otp)
-        except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
-            if isinstance(error, supabase_auth.SupabaseAuthError) and error.status_code in {400, 401, 422}:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="The reset code is incorrect, expired, or has been used.",
-                ) from error
-            raise _supabase_http_error(error) from error
-        verified_email = result.get("user", {}).get("email", "")
-        access_token = result.get("access_token")
-        if verified_email.strip().lower() != str(payload.email).strip().lower() or not access_token:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The reset code is incorrect, expired, or has been used.",
-            )
-        return {"token": access_token, "email": verified_email}
-
-    token = verify_password_reset_otp(str(payload.email), payload.otp)
-    if token is None:
+    gmail_user = os.environ.get("GMAIL_USER", "").strip()
+    gmail_app_password = "".join(
+        os.environ.get("GMAIL_APP_PASSWORD", "").split()
+    )
+    if not (
+        gmail_user
+        and gmail_app_password
+    ):
+        logger.error("Gmail SMTP credentials are not configured for password recovery.")
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The reset code is incorrect, expired, or has been used.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Password recovery email is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD in backend/.env.",
         )
-    return {"token": token}
+
+    result, challenge = create_password_reset_otp(str(payload.email))
+    if result == "rate_limited":
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Please wait 60 seconds before requesting another code.",
+        )
+    if result == "not_found":
+        return {"message": PASSWORD_RESET_MESSAGE}
+    if challenge is None:
+        raise RuntimeError("Password reset challenge creation returned no challenge.")
+
+    try:
+        _send_password_reset_email(challenge.email, challenge.code)
+    except (PasswordResetEmailConfigurationError, smtplib.SMTPException, OSError) as error:
+        invalidate_password_reset_otp(challenge.email, challenge.code)
+        logger.exception("Could not send a password reset email.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not send the password reset email. Check Gmail settings and try again later.",
+        ) from error
+    return {"message": PASSWORD_RESET_MESSAGE}
 
 
 @app.post("/api/auth/reset-password")
-def reset_password(payload: PasswordChangeRequest):
-    if supabase_auth.is_configured():
-        _validate_supabase_password(payload.password)
-        try:
-            updated_user = supabase_auth.update_password(payload.token, payload.password)
-        except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
-            if isinstance(error, supabase_auth.SupabaseAuthError) and error.status_code in {400, 401, 403}:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="The password reset session is invalid or expired. Request a new code.",
-                ) from error
-            raise _supabase_http_error(error) from error
-        email = updated_user.get("email", "")
-        if not email or not change_password_by_email(email, payload.password):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="The password reset session is invalid or expired. Request a new code.",
-            )
-        return {"message": "Password updated. You can now sign in."}
+def reset_password(payload: PasswordResetOtpRequest):
+    if len(payload.new_password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Password must be no longer than 72 UTF-8 bytes.",
+        )
 
-    if not reset_user_password(payload.token, payload.password):
+    reset_identity = consume_password_reset_otp(
+        str(payload.email),
+        payload.otp,
+    )
+    if reset_identity is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The password reset session is invalid or expired. Request a new code.",
+            detail="The code is incorrect, expired, or has been used.",
+        )
+
+    user_id, email = reset_identity
+    user = get_user_by_email(email)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The code is incorrect, expired, or has been used.",
+        )
+
+    password_hash = hash_password_bcrypt(payload.new_password)
+    if supabase_auth.is_configured():
+        _validate_supabase_password(payload.new_password)
+        try:
+            supabase_user, created = supabase_auth.ensure_user(
+                email,
+                password=payload.new_password,
+                full_name=user["full_name"],
+            )
+            if not created:
+                supabase_auth.set_user_password(
+                    supabase_user["id"],
+                    payload.new_password,
+                )
+        except (supabase_auth.SupabaseAuthError, supabase_auth.SupabaseUnavailableError) as error:
+            raise _supabase_http_error(error) from error
+
+    if not update_user_password(user_id, password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The account could not be found.",
         )
     return {"message": "Password updated. You can now sign in."}
 

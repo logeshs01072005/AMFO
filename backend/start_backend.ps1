@@ -28,7 +28,7 @@ if (Test-Path -LiteralPath $credentialPath) {
         )
         $hasAdminCredentials = $true
         Write-Host 'Loaded saved admin login. Configure Supabase for this project.'
-    } elseif ($savedCredentials.Version -eq 5) {
+    } elseif ($savedCredentials.Version -ge 5 -and $savedCredentials.Version -le 8) {
         $env:ADMIN_EMAIL = ConvertTo-PlainTextFromSecureString (
             ConvertTo-SecureString -String $savedCredentials.AdminEmail
         )
@@ -46,8 +46,12 @@ if (Test-Path -LiteralPath $credentialPath) {
         )
         $hasAdminCredentials = $true
         $hasSupabaseCredentials = $true
-        $needsCredentialSave = $false
-        Write-Host 'Loaded Supabase settings from encrypted storage.'
+        if ($savedCredentials.Version -eq 8) {
+            $needsCredentialSave = $false
+            Write-Host 'Loaded Supabase and admin settings from encrypted storage.'
+        } else {
+            Write-Host 'Loaded Supabase settings. Updating saved credential format.'
+        }
     } else {
         throw "Unsupported credentials file format: $credentialPath"
     }
@@ -84,7 +88,7 @@ if ($needsCredentialSave) {
     $secureSupabaseUrl = ConvertTo-SecureString -String $env:SUPABASE_URL -AsPlainText -Force
     $secureSupabaseAnonKey = ConvertTo-SecureString -String $env:SUPABASE_ANON_KEY -AsPlainText -Force
     $credentialValues = @{
-        Version = 5
+        Version = 8
         AdminEmail = ConvertFrom-SecureString $secureAdminEmail
         AdminPassword = ConvertFrom-SecureString $secureAdminPassword
         SupabaseUrl = ConvertFrom-SecureString $secureSupabaseUrl
@@ -101,7 +105,6 @@ if ($needsCredentialSave) {
 
 Write-Host "Admin sign-in email: $env:ADMIN_EMAIL"
 Write-Host 'Supabase authentication settings are loaded.'
-Write-Warning 'Configure Supabase Auth SMTP to send reset emails to addresses outside your project team.'
 
 $pythonExecutable = Join-Path $PSScriptRoot 'venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $pythonExecutable)) {

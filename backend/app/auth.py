@@ -1,18 +1,25 @@
+from dataclasses import dataclass
 import hashlib
 import hmac
 import logging
 import os
 import secrets
 import sqlite3
+import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import bcrypt
 from fastapi import HTTPException, Request, status
 
 
 logger = logging.getLogger(__name__)
 PBKDF2_ITERATIONS = 600_000
+PASSWORD_RESET_OTP_TTL_SECONDS = 5 * 60
+PASSWORD_RESET_RESEND_COOLDOWN_SECONDS = 60
+PASSWORD_RESET_MAX_ATTEMPTS = 3
 DATABASE_PATH = Path(
     os.environ.get(
         "AUTH_DB_PATH",
@@ -25,6 +32,19 @@ if not SESSION_SECRET:
     logger.warning(
         "SESSION_SECRET is unset; sessions will be invalidated when the server restarts."
     )
+
+@dataclass
+class PasswordResetOtp:
+    email: str
+    user_id: int
+    code: str
+    expires_at: float
+    failed_attempts: int = 0
+
+
+_password_reset_otps: dict[str, PasswordResetOtp] = {}
+_password_reset_last_sent: dict[str, float] = {}
+_password_reset_lock = threading.Lock()
 
 
 def _normalize_email(email: str) -> str:
@@ -43,6 +63,15 @@ _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
 
 
 def verify_password(password: str, encoded_hash: str) -> bool:
+    if encoded_hash.startswith(("$2a$", "$2b$", "$2y$")):
+        try:
+            return bcrypt.checkpw(
+                password.encode("utf-8"),
+                encoded_hash.encode("ascii"),
+            )
+        except (ValueError, TypeError, UnicodeEncodeError):
+            return False
+
     try:
         algorithm, rounds, salt_hex, digest_hex = encoded_hash.split("$")
         if algorithm != "pbkdf2_sha256":
@@ -132,6 +161,8 @@ def initialize_auth_database():
                 connection.execute(
                     f"ALTER TABLE users ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
                 )
+        if "phone_verified" in columns:
+            connection.execute("ALTER TABLE users DROP COLUMN phone_verified")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS quotations (
@@ -163,36 +194,9 @@ def initialize_auth_database():
             connection.execute(
                 "ALTER TABLE quotations ADD COLUMN shipment_status_updated_at TEXT"
             )
-        connection.execute(
-            """
-            CREATE TABLE IF NOT EXISTS password_reset_tokens (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                token_hash TEXT NOT NULL UNIQUE,
-                expires_at TEXT NOT NULL,
-                used_at TEXT
-            )
-            """
-        )
-        reset_columns = {
-            row["name"]
-            for row in connection.execute(
-                "PRAGMA table_info(password_reset_tokens)"
-            ).fetchall()
-        }
-        if "otp_hash" not in reset_columns:
-            connection.execute(
-                "ALTER TABLE password_reset_tokens ADD COLUMN otp_hash TEXT"
-            )
-        if "otp_attempts" not in reset_columns:
-            connection.execute(
-                "ALTER TABLE password_reset_tokens "
-                "ADD COLUMN otp_attempts INTEGER NOT NULL DEFAULT 0"
-            )
-        if "otp_expires_at" not in reset_columns:
-            connection.execute(
-                "ALTER TABLE password_reset_tokens ADD COLUMN otp_expires_at TEXT"
-            )
+        connection.execute("DROP TABLE IF EXISTS password_reset_tokens")
+        connection.execute("DROP TABLE IF EXISTS phone_verification_challenges")
+        connection.execute("DROP TABLE IF EXISTS sms_send_log")
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS captcha_challenges (
@@ -294,22 +298,6 @@ def get_user_by_email(email: str):
     return dict(user) if user is not None else None
 
 
-def change_password_by_email(email: str, new_password: str):
-    with database_connection() as connection:
-        user = connection.execute(
-            "SELECT id FROM users WHERE email = ?",
-            (_normalize_email(email),),
-        ).fetchone()
-        if user is None:
-            return False
-        connection.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
-            (hash_password(new_password), user["id"]),
-        )
-        connection.commit()
-    return True
-
-
 def create_captcha_challenge():
     left = secrets.randbelow(8) + 2
     right = secrets.randbelow(8) + 2
@@ -370,127 +358,93 @@ def verify_captcha(challenge_id: str, answer: str):
         )
 
 
-def create_password_reset_token(email: str):
+def hash_password_bcrypt(password: str) -> str:
+    password_bytes = password.encode("utf-8")
+    if len(password_bytes) > 72:
+        raise ValueError("Bcrypt passwords cannot exceed 72 UTF-8 bytes.")
+    return bcrypt.hashpw(password_bytes, bcrypt.gensalt()).decode("ascii")
+
+
+def _purge_password_reset_state(now: float):
+    for email, challenge in list(_password_reset_otps.items()):
+        if now >= challenge.expires_at:
+            _password_reset_otps.pop(email, None)
+    for email, sent_at in list(_password_reset_last_sent.items()):
+        if now - sent_at >= PASSWORD_RESET_RESEND_COOLDOWN_SECONDS:
+            _password_reset_last_sent.pop(email, None)
+    while len(_password_reset_otps) > 5000:
+        _password_reset_otps.pop(next(iter(_password_reset_otps)))
+    while len(_password_reset_last_sent) > 5000:
+        _password_reset_last_sent.pop(next(iter(_password_reset_last_sent)))
+
+
+def create_password_reset_otp(email: str) -> tuple[str, PasswordResetOtp | None]:
+    normalized_email = _normalize_email(email)
     with database_connection() as connection:
         user = connection.execute(
             "SELECT id, email FROM users WHERE email = ?",
-            (_normalize_email(email),),
+            (normalized_email,),
         ).fetchone()
+
+    now = time.monotonic()
+    with _password_reset_lock:
+        _purge_password_reset_state(now)
+        last_sent = _password_reset_last_sent.get(normalized_email)
+        if (
+            last_sent is not None
+            and now - last_sent < PASSWORD_RESET_RESEND_COOLDOWN_SECONDS
+        ):
+            return "rate_limited", None
+
+        _password_reset_last_sent[normalized_email] = now
         if user is None:
+            return "not_found", None
+
+        challenge = PasswordResetOtp(
+            email=user["email"],
+            user_id=user["id"],
+            code=f"{secrets.randbelow(1_000_000):06d}",
+            expires_at=now + PASSWORD_RESET_OTP_TTL_SECONDS,
+        )
+        _password_reset_otps[normalized_email] = challenge
+        return "created", challenge
+
+
+def consume_password_reset_otp(email: str, code: str) -> tuple[int, str] | None:
+    normalized_email = _normalize_email(email)
+    now = time.monotonic()
+    with _password_reset_lock:
+        _purge_password_reset_state(now)
+        challenge = _password_reset_otps.get(normalized_email)
+        if challenge is None:
             return None
 
-        token = secrets.token_urlsafe(32)
-        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        otp = f"{secrets.randbelow(1_000_000):06d}"
-        otp_hash = hashlib.sha256(otp.encode("utf-8")).hexdigest()
-        now = datetime.now(timezone.utc)
-        expires_at = (now + timedelta(hours=1)).isoformat(timespec="seconds")
-        otp_expires_at = (now + timedelta(minutes=10)).isoformat(timespec="seconds")
-        connection.execute(
-            "DELETE FROM password_reset_tokens WHERE user_id = ?",
-            (user["id"],),
-        )
-        connection.execute(
-            """
-            INSERT INTO password_reset_tokens (
-                user_id, token_hash, expires_at, otp_hash, otp_attempts, otp_expires_at
-            )
-            VALUES (?, ?, ?, ?, 0, ?)
-            """,
-            (user["id"], token_hash, expires_at, otp_hash, otp_expires_at),
-        )
-        connection.commit()
+        if not secrets.compare_digest(challenge.code, code):
+            challenge.failed_attempts += 1
+            if challenge.failed_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
+                _password_reset_otps.pop(normalized_email, None)
+            return None
 
-    return {"email": user["email"], "token": token, "otp": otp}
+        _password_reset_otps.pop(normalized_email, None)
+        return challenge.user_id, challenge.email
 
 
-def verify_password_reset_otp(email: str, otp: str):
-    otp_hash = hashlib.sha256(otp.encode("utf-8")).hexdigest()
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+def invalidate_password_reset_otp(email: str, code: str):
+    normalized_email = _normalize_email(email)
+    with _password_reset_lock:
+        challenge = _password_reset_otps.get(normalized_email)
+        if challenge is not None and secrets.compare_digest(challenge.code, code):
+            _password_reset_otps.pop(normalized_email, None)
 
+
+def update_user_password(user_id: int, password_hash: str) -> bool:
     with database_connection() as connection:
-        reset_token = connection.execute(
-            """
-            SELECT r.token_hash, r.otp_hash, r.otp_attempts
-            FROM password_reset_tokens r
-            JOIN users u ON u.id = r.user_id
-            WHERE u.email = ? AND r.used_at IS NULL
-              AND r.expires_at > ? AND r.otp_expires_at > ?
-            """,
-            (_normalize_email(email), now, now),
-        ).fetchone()
-        if reset_token is None:
-            return None
-
-        if reset_token["otp_attempts"] >= 5:
-            return None
-
-        if not hmac.compare_digest(reset_token["otp_hash"] or "", otp_hash):
-            connection.execute(
-                """
-                UPDATE password_reset_tokens SET otp_attempts = otp_attempts + 1
-                WHERE token_hash = ?
-                """,
-                (reset_token["token_hash"],),
-            )
-            connection.commit()
-            return None
-
-        verification_token = secrets.token_urlsafe(32)
-        verification_token_hash = hashlib.sha256(
-            verification_token.encode("utf-8")
-        ).hexdigest()
-        connection.execute(
-            """
-            UPDATE password_reset_tokens
-            SET token_hash = ?, otp_attempts = 0, otp_hash = NULL
-            WHERE token_hash = ?
-            """,
-            (verification_token_hash, reset_token["token_hash"]),
-        )
-        connection.commit()
-    return verification_token
-
-
-def reset_user_password(token: str, password: str):
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-    with database_connection() as connection:
-        reset_token = connection.execute(
-            """
-            SELECT user_id FROM password_reset_tokens
-            WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-            """,
-            (token_hash, now),
-        ).fetchone()
-        if reset_token is None:
-            return False
-
-        password_hash = hash_password(password)
-        updated = connection.execute(
-            """
-            UPDATE password_reset_tokens SET used_at = ?
-            WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-            """,
-            (now, token_hash, now),
-        )
-        if updated.rowcount != 1:
-            return False
-
-        connection.execute(
+        cursor = connection.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?",
-            (password_hash, reset_token["user_id"]),
-        )
-        connection.execute(
-            """
-            UPDATE password_reset_tokens SET used_at = ?
-            WHERE user_id = ? AND used_at IS NULL
-            """,
-            (now, reset_token["user_id"]),
+            (password_hash, user_id),
         )
         connection.commit()
-    return True
+        return cursor.rowcount == 1
 
 
 def create_user(email: str, password: str, full_name: str, profile: dict | None = None):

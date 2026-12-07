@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { jsPDF } from 'jspdf'
+import ForgotPassword from './ForgotPassword'
 import './App.css'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
@@ -32,7 +33,11 @@ async function apiRequest(path, options = {}) {
     throw new Error('The AMFO server returned an invalid response.')
   }
   if (!response.ok) {
-    const detail = typeof data.detail === 'string' ? data.detail : null
+    const detail = typeof data.detail === 'string'
+      ? data.detail
+      : Array.isArray(data.detail)
+        ? data.detail.map((item) => item?.msg).filter(Boolean).join(' ')
+        : null
     const error = new Error(detail || `The request failed (${response.status}).`)
     error.status = response.status
     throw error
@@ -485,9 +490,6 @@ function Login({ onLogin, initialError }) {
     pincode: '',
   })
   const [password, setPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [resetOtp, setResetOtp] = useState('')
-  const [resetToken, setResetToken] = useState('')
   const [captcha, setCaptcha] = useState(null)
   const [captchaAnswer, setCaptchaAnswer] = useState('')
   const [captchaError, setCaptchaError] = useState('')
@@ -519,13 +521,16 @@ function Login({ onLogin, initialError }) {
     return () => { active = false }
   }, [])
 
+  const isLogin = accountMode === 'login'
+  const isRegister = accountMode === 'register'
+  const isForgot = accountMode === 'forgot'
+  const showEmail = isLogin || isRegister
+
   async function handleSubmit(event) {
     event.preventDefault()
-    const isVerifyOtp = accountMode === 'verify-otp'
-    const isReset = accountMode === 'reset'
-    const needsCaptcha = isLogin || isRegister || isForgot
+    const needsCaptcha = isLogin || isRegister
 
-    if (['login', 'register', 'forgot'].includes(accountMode) && !email.trim()) {
+    if (!email.trim()) {
       setMessage('Enter your email address.')
       return
     }
@@ -533,19 +538,11 @@ function Login({ onLogin, initialError }) {
       setMessage('Enter your name.')
       return
     }
-    if (['register', 'reset'].includes(accountMode) && password.length < 12) {
+    if (isRegister && password.length < 12) {
       setMessage('Choose a password with at least 12 characters.')
       return
     }
-    if (isReset && password !== confirmPassword) {
-      setMessage('The passwords do not match.')
-      return
-    }
-    if (isVerifyOtp && !/^\d{6}$/.test(resetOtp)) {
-      setMessage('Enter the six-digit code sent to your email.')
-      return
-    }
-    if (accountMode === 'login' && !password) {
+    if (isLogin && !password) {
       setMessage('Enter your password to continue.')
       return
     }
@@ -557,58 +554,26 @@ function Login({ onLogin, initialError }) {
     setIsSubmitting(true)
     setMessage('')
     try {
-      if (accountMode === 'forgot') {
-        const result = await apiRequest('/api/auth/forgot-password', {
-          method: 'POST',
-          body: JSON.stringify({
-            email: email.trim(),
-            captcha_challenge_id: captcha.challenge_id,
-            captcha_answer: captchaAnswer.trim(),
-          }),
-        })
-        setAccountMode('verify-otp')
-        setMessage(result.message)
-      } else if (isVerifyOtp) {
-        const result = await apiRequest('/api/auth/verify-reset-otp', {
-          method: 'POST',
-          body: JSON.stringify({ email: email.trim(), otp: resetOtp }),
-        })
-        setResetToken(result.token)
-        setAccountMode('reset')
-        setMessage('Code verified. Choose a new password.')
-      } else if (isReset) {
-        const result = await apiRequest('/api/auth/reset-password', {
-          method: 'POST',
-          body: JSON.stringify({ token: resetToken, password }),
-        })
-        setPassword('')
-        setConfirmPassword('')
-        setResetOtp('')
-        setResetToken('')
-        setAccountMode('login')
-        setMessage(result.message)
-      } else {
-        const registering = accountMode === 'register'
-        const result = await apiRequest(registering ? '/api/auth/register' : '/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify(registering
-            ? {
-                full_name: fullName.trim(),
-                email: email.trim(),
-                password,
-                ...profile,
-                captcha_challenge_id: captcha.challenge_id,
-                captcha_answer: captchaAnswer.trim(),
-              }
-            : {
-                email: email.trim(),
-                password,
-                captcha_challenge_id: captcha.challenge_id,
-                captcha_answer: captchaAnswer.trim(),
-              }),
-        })
-        onLogin(result.user)
-      }
+      const registering = isRegister
+      const result = await apiRequest(registering ? '/api/auth/register' : '/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(registering
+          ? {
+              full_name: fullName.trim(),
+              email: email.trim(),
+              password,
+              ...profile,
+              captcha_challenge_id: captcha.challenge_id,
+              captcha_answer: captchaAnswer.trim(),
+            }
+          : {
+              email: email.trim(),
+              password,
+              captcha_challenge_id: captcha.challenge_id,
+              captcha_answer: captchaAnswer.trim(),
+            }),
+      })
+      onLogin(result.user)
     } catch (error) {
       setMessage(error.status === 401 ? 'Invalid email or password.' : error.message)
     } finally {
@@ -618,23 +583,11 @@ function Login({ onLogin, initialError }) {
   }
 
   function switchAccountMode() {
-    if (accountMode === 'login') {
-      setAccountMode('register')
-    } else {
-      window.history.replaceState(null, '', window.location.pathname)
-      setAccountMode('login')
-      setResetOtp('')
-      setResetToken('')
-    }
+    setAccountMode(isLogin ? 'register' : 'login')
+    setPassword('')
     setMessage('')
   }
 
-  const isLogin = accountMode === 'login'
-  const isRegister = accountMode === 'register'
-  const isForgot = accountMode === 'forgot'
-  const isVerifyOtp = accountMode === 'verify-otp'
-  const isReset = accountMode === 'reset'
-  const showEmail = isLogin || isRegister || isForgot || isVerifyOtp
   return (
     <main className="login-page">
       <section className="login-story" aria-label="AMFO platform">
@@ -661,26 +614,40 @@ function Login({ onLogin, initialError }) {
 
       <section className="login-panel">
         <div className="login-topnote">
-          <span>{isLogin ? 'New to AMFO?' : isRegister ? 'Already a member?' : 'Remember your password?'}</span>
-          <button className="signup-switch" type="button" onClick={switchAccountMode}>
-            {isLogin ? 'Create account' : isRegister ? 'Sign in' : 'Back to sign in'}
+          <span>{isForgot ? 'Return to your account' : isLogin ? 'New to AMFO?' : 'Already a member?'}</span>
+          <button
+            className="signup-switch"
+            type="button"
+            onClick={() => {
+              if (isForgot) {
+                setAccountMode('login')
+                setMessage('')
+              } else {
+                switchAccountMode()
+              }
+            }}
+          >
+            {isForgot ? 'Sign in' : isLogin ? 'Create account' : 'Sign in'}
           </button>
         </div>
         <div className="login-form-wrap">
+          {isForgot
+            ? <ForgotPassword
+              email={email}
+              onBackToLogin={() => {
+                setAccountMode('login')
+                setMessage('')
+              }}
+            />
+            : <>
           <div className="login-form-kicker-row">
-            <div className="form-kicker">{isRegister ? 'GET STARTED' : (isForgot || isVerifyOtp || isReset) ? 'RESET PASSWORD' : 'WELCOME BACK'}</div>
+            <div className="form-kicker">{isRegister ? 'GET STARTED' : 'WELCOME BACK'}</div>
             <span className="secure-label"><span /> SECURE PORTAL</span>
           </div>
-          <h2>{isRegister ? 'Create your account' : (isForgot || isVerifyOtp || isReset) ? 'Reset your password' : 'Sign in to AMFO'}</h2>
+          <h2>{isRegister ? 'Create your account' : 'Sign in to AMFO'}</h2>
           <p className="login-subtitle">{isRegister
-            ? 'Create a customer account to explore routes and request freight quotes.'
-            : isForgot
-              ? "Enter your email and we'll send a six-digit code."
-              : isVerifyOtp
-                ? 'Enter the six-digit code sent to your email.'
-                : isReset
-                  ? 'Choose a new password to finish resetting your account.'
-              : 'Your freight operations, all in one place.'}</p>
+            ? 'Create an account to explore routes and request freight quotes.'
+            : 'Your freight operations, all in one place.'}</p>
           <form className="login-form" onSubmit={handleSubmit} noValidate>
             {isRegister && <>
               <label htmlFor="full-name">Full name</label>
@@ -695,7 +662,7 @@ function Login({ onLogin, initialError }) {
               </select>
               <div className="account-grid">
                 <div><label htmlFor="organization">Organization</label><div className="input-wrap"><input id="organization" autoComplete="organization" placeholder="Company or organization" value={profile.organization} onChange={(event) => setProfile((current) => ({ ...current, organization: event.target.value }))} /></div></div>
-                <div><label htmlFor="phone">Phone</label><div className="input-wrap"><input id="phone" type="tel" autoComplete="tel" placeholder="+1 555 0100" value={profile.phone} onChange={(event) => setProfile((current) => ({ ...current, phone: event.target.value }))} /></div></div>
+                <div><label htmlFor="phone">Phone</label><div className="input-wrap"><input id="phone" type="tel" autoComplete="tel" placeholder="+14155550123" value={profile.phone} onChange={(event) => setProfile((current) => ({ ...current, phone: event.target.value }))} /></div></div>
                 <div><label htmlFor="country">Country</label><div className="input-wrap"><input id="country" autoComplete="country-name" placeholder="Country" value={profile.country} onChange={(event) => setProfile((current) => ({ ...current, country: event.target.value }))} /></div></div>
                 <div><label htmlFor="state">State / province</label><div className="input-wrap"><input id="state" autoComplete="address-level1" placeholder="State or province" value={profile.state} onChange={(event) => setProfile((current) => ({ ...current, state: event.target.value }))} /></div></div>
                 <div><label htmlFor="pincode">Postal / ZIP code</label><div className="input-wrap"><input id="pincode" autoComplete="postal-code" placeholder="Postal code" value={profile.pincode} onChange={(event) => setProfile((current) => ({ ...current, pincode: event.target.value }))} /></div></div>
@@ -709,28 +676,11 @@ function Login({ onLogin, initialError }) {
                 <input id="email" type="email" autoComplete="email" placeholder="you@company.com" value={email} onChange={(event) => { setEmail(event.target.value); setMessage('') }} />
               </div>
             </>}
-            {isVerifyOtp && <>
-              <label htmlFor="reset-otp">One-time code</label>
-              <div className="input-wrap">
-                <input id="reset-otp" type="text" inputMode="numeric" autoComplete="one-time-code" maxLength="6" placeholder="Enter your six-digit code" value={resetOtp} onChange={(event) => { setResetOtp(event.target.value.replace(/\D/g, '')); setMessage('') }} />
-              </div>
-            </>}
-            {isReset && <>
-              <label htmlFor="password">New password (at least 12 characters)</label>
-              <div className="input-wrap password-wrap">
-                <input id="password" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Enter a new password" value={password} onChange={(event) => { setPassword(event.target.value); setMessage('') }} />
-                <button className="show-password" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((current) => !current)}><Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} /></button>
-              </div>
-              <label htmlFor="confirm-password">Confirm new password</label>
-              <div className="input-wrap password-wrap">
-                <input id="confirm-password" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Enter the new password again" value={confirmPassword} onChange={(event) => { setConfirmPassword(event.target.value); setMessage('') }} />
-              </div>
-            </>}
             {(isLogin || isRegister) && <>
               {isLogin
                 ? <div className="password-label">
                   <label htmlFor="password">Password</label>
-                  <button className="text-button" type="button" onClick={() => { setAccountMode('forgot'); setPassword(''); setConfirmPassword(''); setResetOtp(''); setResetToken(''); setMessage('') }}>Forgot password?</button>
+                  <button className="text-button" type="button" onClick={() => { setAccountMode('forgot'); setPassword(''); setMessage('') }}>Forgot password?</button>
                 </div>
                 : <label htmlFor="password">Password (at least 12 characters)</label>}
               <div className="input-wrap password-wrap">
@@ -738,7 +688,8 @@ function Login({ onLogin, initialError }) {
                 <button className="show-password" type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((current) => !current)}><Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} /></button>
               </div>
             </>}
-            {(isLogin || isRegister || isForgot) && <CaptchaField
+            {(isLogin || isRegister) && <CaptchaField
+              idPrefix={accountMode}
               challenge={captcha}
               answer={captchaAnswer}
               error={captchaError}
@@ -748,16 +699,17 @@ function Login({ onLogin, initialError }) {
             />}
             {message && <p className="form-message" role="status">{message}</p>}
             {isLogin && <p className="session-note">For security, sign-in expires after 12 hours.</p>}
-            <button className="sign-in-button" type="submit" disabled={isSubmitting || ((isLogin || isRegister || isForgot) && !captcha)}>
+            <button className="sign-in-button" type="submit" disabled={isSubmitting || !captcha}>
               {isSubmitting
-                ? isRegister ? 'Creating account…' : isForgot ? 'Sending code…' : isVerifyOtp ? 'Verifying code…' : isReset ? 'Updating password…' : 'Signing in…'
-                : isRegister ? 'Create account' : isForgot ? 'Send code' : isVerifyOtp ? 'Verify code' : isReset ? 'Update password' : 'Sign in'}
+                ? isRegister ? 'Creating account…' : 'Signing in…'
+                : isRegister ? 'Create account' : 'Sign in'}
               <Icon name="arrow" size={18} />
             </button>
           </form>
           {(isLogin || isRegister) && <div className="demo-notice"><span className="notice-icon"><Icon name="check" size={14} /></span><span><strong>Account access</strong> — the same sign-in works for customer and administrator accounts.</span></div>}
+            </>}
         </div>
-        <footer className="login-legal"><span>© 2026 AMFO</span><span>Privacy</span><span>Terms</span><span className="help-link">Need help? <a href="mailto:support@amfo.example">Contact support</a></span></footer>
+        <footer className="login-legal"><span>© 2026 AMFO</span><span>Privacy</span><span>Terms</span><span className="help-link">Need help? Contact your AMFO administrator.</span></footer>
       </section>
     </main>
   )
@@ -1021,7 +973,10 @@ function ProfileEditor({ user, onClose, onSave }) {
                   autoComplete={name === 'full_name' ? 'name' : name === 'phone' ? 'tel' : undefined}
                   value={profile[name]}
                   placeholder={placeholder}
-                  onChange={(event) => setProfile((current) => ({ ...current, [name]: event.target.value }))}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setProfile((current) => ({ ...current, [name]: value }))
+                  }}
                 />
               </div>
             ))}
@@ -2676,6 +2631,7 @@ function App() {
       body: JSON.stringify(profile),
     })
     setUser(result.user)
+    return result.user
   }
 
   if (isLoading) {

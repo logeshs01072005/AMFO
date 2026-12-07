@@ -24,16 +24,15 @@ Double-click the **`start_servers.bat`** file in the project root:
 - Automatically boots the FastAPI backend on port `8000`
 - Automatically boots the Vite React frontend on port `5173`
 - Opens your browser to [http://127.0.0.1:5173](http://127.0.0.1:5173)
+- Backend startup reuses the saved admin and Supabase settings. Password recovery is handled in the browser with a Gmail email code.
+- For self-service password recovery, configure Gmail once in `backend\.env` using the `backend\.env.example` template. Reset requests then happen entirely in the browser.
 
 ### Option 2: Manual PowerShell Launch
 
 **Terminal 1 — Backend:**
 ```powershell
 cd D:\AMFO\backend
-$env:ADMIN_EMAIL = "admin@port.com"
-$env:ADMIN_PASSWORD = "Admin@12345678"
-$env:SESSION_SECRET = "amfo-secret-key-session-2026-development"
-$env:COOKIE_SECURE = "false"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start_backend.ps1
 .\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
@@ -184,5 +183,3 @@ D:\AMFO\
 ├── start_servers.bat           # 1-Click launcher for Windows
 └── README.md                   # Complete system documentation
 ```
-#   A M F O  
- 

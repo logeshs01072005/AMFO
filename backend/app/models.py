@@ -15,18 +15,12 @@ class LoginRequest(BaseModel):
 
 class PasswordResetRequest(BaseModel):
     email: EmailStr
-    captcha_challenge_id: str = Field(min_length=20, max_length=100)
-    captcha_answer: str = Field(min_length=1, max_length=10)
 
 
 class PasswordResetOtpRequest(BaseModel):
     email: EmailStr
-    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
-
-
-class PasswordChangeRequest(BaseModel):
-    token: str = Field(min_length=20, max_length=200)
-    password: str = Field(min_length=12, max_length=128)
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class AccountRequest(BaseModel):

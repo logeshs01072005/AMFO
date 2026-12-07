@@ -1,3 +1,4 @@
+from http import client as http_client
 import json
 import os
 import unittest
@@ -56,9 +57,7 @@ class SupabaseAuthTests(unittest.TestCase):
             {"email": "person@example.com", "password": "correct-password"},
         )
 
-    def test_recovery_verification_uses_supabase_recovery_type(self):
-        response = Mock()
-        response.read.return_value = b'{"access_token":"recovery-token"}'
+    def test_remote_disconnect_raises_supabase_unavailable(self):
         with patch.dict(
             os.environ,
             {
@@ -68,25 +67,11 @@ class SupabaseAuthTests(unittest.TestCase):
             },
         ):
             with patch(
-                "app.supabase_auth.request.urlopen"
-            ) as urlopen:
-                urlopen.return_value.__enter__.return_value = response
-                result = supabase_auth.verify_recovery_otp(
-                    " PERSON@example.com ",
-                    "123456",
-                )
-
-        self.assertEqual(result["access_token"], "recovery-token")
-        request = urlopen.call_args.args[0]
-        self.assertEqual(request.full_url, "https://project.supabase.co/auth/v1/verify")
-        self.assertEqual(
-            json.loads(request.data),
-            {
-                "email": "person@example.com",
-                "token": "123456",
-                "type": "recovery",
-            },
-        )
+                "app.supabase_auth.request.urlopen",
+                side_effect=http_client.RemoteDisconnected("closed"),
+            ):
+                with self.assertRaises(supabase_auth.SupabaseUnavailableError):
+                    supabase_auth.sign_in("person@example.com", "password123456")
 
 
 if __name__ == "__main__":

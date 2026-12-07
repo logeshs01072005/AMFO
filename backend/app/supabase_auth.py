@@ -1,3 +1,4 @@
+from http import client as http_client
 import json
 import os
 import secrets
@@ -38,6 +39,8 @@ def _request(path: str, method: str, payload: dict | None = None, token: str | N
         "apikey": api_key,
         "Authorization": f"Bearer {token or api_key}",
         "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "AMFO-Backend/1.0",
     }
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     http_request = request.Request(
@@ -62,9 +65,10 @@ def _request(path: str, method: str, payload: dict | None = None, token: str | N
             or "Supabase authentication request failed."
         )
         raise SupabaseAuthError(error.code, str(message)) from error
-    except urllib_error.URLError as error:
+    except (urllib_error.URLError, http_client.HTTPException, TimeoutError, OSError) as error:
+        reason = getattr(error, "reason", str(error))
         raise SupabaseUnavailableError(
-            f"Could not connect to Supabase: {error.reason}"
+            f"Could not connect to Supabase: {reason}"
         ) from error
 
     if not response_body:
@@ -138,29 +142,4 @@ def set_user_password(user_id: str, password: str):
         "PUT",
         {"password": password},
         admin=True,
-    )
-
-
-def send_recovery_email(email: str):
-    return _request("recover", "POST", {"email": email.strip().lower()})
-
-
-def verify_recovery_otp(email: str, otp: str):
-    return _request(
-        "verify",
-        "POST",
-        {
-            "email": email.strip().lower(),
-            "token": otp,
-            "type": "recovery",
-        },
-    )
-
-
-def update_password(access_token: str, password: str):
-    return _request(
-        "user",
-        "PUT",
-        {"password": password},
-        token=access_token,
     )
