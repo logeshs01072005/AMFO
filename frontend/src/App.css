@@ -313,16 +313,20 @@
   font-size: 13px;
 }
 
+.recovery-box {
+  box-sizing: border-box;
+  border: 1px solid #dfeaec;
+  border-radius: 10px;
+  background: #f7fafa;
+}
+
 .otp-countdown {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 4px 12px;
-  margin: -14px 0 22px;
-  padding: 12px 14px;
-  border: 1px solid #dfeaec;
-  border-radius: 6px;
+  margin: 0 0 22px;
+  padding: 18px 21px;
   color: #60737c;
-  background: #f7fafa;
   font-size: 11px;
 }
 
@@ -341,6 +345,22 @@
   grid-column: 1 / -1;
   color: #81909a;
   font-size: 10px;
+}
+
+.recovery-notice {
+  margin: 0 0 22px;
+  padding: 18px 21px;
+  color: #2f7073;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+#recovery-otp {
+  text-align: center;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 10px;
+  padding-left: 23px;
 }
 
 .login-form {

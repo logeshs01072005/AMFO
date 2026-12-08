@@ -71,7 +71,7 @@ export default function ForgotPassword({ email: initialEmail = '', onBackToLogin
   const isOtpExpired = otpExpiresAt !== null && otpSecondsLeft === 0
 
   const otpCountdown = (
-    <div className={`otp-countdown${isOtpExpired ? ' is-expired' : ''}`} role="timer" aria-live="polite">
+    <div className={`recovery-box otp-countdown${isOtpExpired ? ' is-expired' : ''}`} role="timer" aria-live="polite">
       <span>{isOtpExpired ? 'Code expired' : 'Code expires in'}</span>
       <strong>{formatCountdown(otpSecondsLeft)}</strong>
       <span className="otp-resend-countdown">
@@ -230,7 +230,7 @@ export default function ForgotPassword({ email: initialEmail = '', onBackToLogin
       </>}
       {step === 'verify' && <>
         <p className="login-subtitle">Enter the six-digit code sent to your email to continue.</p>
-        {message && <p className="auth-success-message" role="status">{message}</p>}
+        {message && <p className="recovery-box recovery-notice" role="status">{message}</p>}
         {otpCountdown}
         <form className="login-form" onSubmit={verifyOtp} noValidate>
           <label htmlFor="recovery-otp">Six-digit email code</label>
@@ -240,6 +240,7 @@ export default function ForgotPassword({ email: initialEmail = '', onBackToLogin
               inputMode="numeric"
               autoComplete="one-time-code"
               maxLength="6"
+              placeholder="000000"
               value={otp}
               onChange={(event) => { setOtp(event.target.value.replace(/\D/g, '')); setError('') }}
               required
