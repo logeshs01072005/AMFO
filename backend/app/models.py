@@ -23,6 +23,11 @@ class PasswordResetOtpRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
 
 
+class PasswordResetOtpVerificationRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
 class AccountRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=100)
     pronouns: Pronouns = ""

@@ -838,6 +838,10 @@ class AuthenticationTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(client.post(path).status_code, 404)
             self.assertIn("/api/auth/forgot-password", main.app.openapi()["paths"])
+            self.assertIn(
+                "/api/auth/verify-password-reset-otp",
+                main.app.openapi()["paths"],
+            )
             self.assertIn("/api/auth/reset-password", main.app.openapi()["paths"])
 
         with auth.database_connection() as connection:
@@ -895,6 +899,20 @@ class AuthenticationTests(unittest.TestCase):
                     json={"email": email},
                 )
                 self.assertEqual(repeated.status_code, 429)
+
+            wrong_otp = "000000" if otp != "000000" else "000001"
+            rejected_verification = client.post(
+                "/api/auth/verify-password-reset-otp",
+                json={"email": email, "otp": wrong_otp},
+            )
+            self.assertEqual(rejected_verification.status_code, 400)
+
+            verification = client.post(
+                "/api/auth/verify-password-reset-otp",
+                json={"email": email, "otp": otp},
+            )
+            self.assertEqual(verification.status_code, 200)
+            self.assertIn(email, auth._password_reset_otps)
 
             new_password = "replacement-password-2026"
             with patch.object(main.supabase_auth, "is_configured", return_value=True), patch.object(

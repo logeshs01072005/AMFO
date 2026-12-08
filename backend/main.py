@@ -38,6 +38,7 @@ from app.auth import (
     update_shipment_status,
     delete_user,
     verify_captcha,
+    verify_password_reset_otp,
 )
 from app import supabase_auth
 from app.models import (
@@ -47,6 +48,7 @@ from app.models import (
     LoginRequest,
     PasswordResetOtpRequest,
     PasswordResetRequest,
+    PasswordResetOtpVerificationRequest,
     ProfileUpdateRequest,
     PricingInput,
     QuotationRequest,
@@ -378,6 +380,16 @@ def request_password_reset(payload: PasswordResetRequest):
             detail="Could not send the password reset email. Check Gmail settings and try again later.",
         ) from error
     return {"message": PASSWORD_RESET_MESSAGE}
+
+
+@app.post("/api/auth/verify-password-reset-otp")
+def verify_password_reset_code(payload: PasswordResetOtpVerificationRequest):
+    if verify_password_reset_otp(str(payload.email), payload.otp) is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The code is incorrect, expired, or has been used.",
+        )
+    return {"message": "Code verified. You can now choose a new password."}
 
 
 @app.post("/api/auth/reset-password")

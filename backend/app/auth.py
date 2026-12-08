@@ -410,7 +410,12 @@ def create_password_reset_otp(email: str) -> tuple[str, PasswordResetOtp | None]
         return "created", challenge
 
 
-def consume_password_reset_otp(email: str, code: str) -> tuple[int, str] | None:
+def _check_password_reset_otp(
+    email: str,
+    code: str,
+    *,
+    consume: bool,
+) -> tuple[int, str] | None:
     normalized_email = _normalize_email(email)
     now = time.monotonic()
     with _password_reset_lock:
@@ -425,8 +430,17 @@ def consume_password_reset_otp(email: str, code: str) -> tuple[int, str] | None:
                 _password_reset_otps.pop(normalized_email, None)
             return None
 
-        _password_reset_otps.pop(normalized_email, None)
+        if consume:
+            _password_reset_otps.pop(normalized_email, None)
         return challenge.user_id, challenge.email
+
+
+def verify_password_reset_otp(email: str, code: str) -> tuple[int, str] | None:
+    return _check_password_reset_otp(email, code, consume=False)
+
+
+def consume_password_reset_otp(email: str, code: str) -> tuple[int, str] | None:
+    return _check_password_reset_otp(email, code, consume=True)
 
 
 def invalidate_password_reset_otp(email: str, code: str):

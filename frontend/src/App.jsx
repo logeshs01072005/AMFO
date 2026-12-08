@@ -476,7 +476,7 @@ function CaptchaField({
   )
 }
 
-function Login({ onLogin, initialError }) {
+function Login({ onLogin, initialError, successMessage }) {
   const [accountMode, setAccountMode] = useState('login')
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
@@ -573,7 +573,12 @@ function Login({ onLogin, initialError }) {
               captcha_answer: captchaAnswer.trim(),
             }),
       })
-      onLogin(result.user)
+      onLogin(
+        result.user,
+        registering
+            ? 'Account created successfully. You are now signed in.'
+            : 'Signed in successfully.',
+      )
     } catch (error) {
       setMessage(error.status === 401 ? 'Invalid email or password.' : error.message)
     } finally {
@@ -631,6 +636,7 @@ function Login({ onLogin, initialError }) {
           </button>
         </div>
         <div className="login-form-wrap">
+          {successMessage && <p className="auth-success-message" role="status">{successMessage}</p>}
           {isForgot
             ? <ForgotPassword
               email={email}
@@ -1331,7 +1337,7 @@ function RouteTrackerModal({ quote, onClose }) {
   )
 }
 
-function CustomerPortal({ user, onLogout, onProfileUpdate }) {
+function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const [routes, setRoutes] = useState([])
   const [quotes, setQuotes] = useState([])
   const [createdQuoteForPdf, setCreatedQuoteForPdf] = useState(null)
@@ -1486,6 +1492,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate }) {
         </div>
       </header>
       <div className="customer-content">
+        {authNotice && <p className="account-notice" role="status">{authNotice}</p>}
         {activePage === 'dashboard' && <section className="customer-welcome">
           <div><div className="form-kicker">AMFO CUSTOMER ACCOUNT</div><h1>Welcome, {displayName.split(' ')[0]}</h1><p>Explore shipping lanes, track routes in real time, and manage your freight requests.</p></div>
           <button className="primary-button" type="button" onClick={() => { setSelectedRouteId(''); setShowQuoteForm(true) }} disabled={!routes.length}><Icon name="plus" size={17} /> Request a quote</button>
@@ -1709,7 +1716,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate }) {
   )
 }
 
-function Dashboard({ user, onLogout, onProfileUpdate }) {
+function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [quotes, setQuotes] = useState([])
   const [createdQuoteForPdf, setCreatedQuoteForPdf] = useState(null)
   const [routes, setRoutes] = useState([])
@@ -2201,6 +2208,7 @@ function Dashboard({ user, onLogout, onProfileUpdate }) {
         </header>
         <div className="dashboard-content">
           {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
+          {authNotice && <p className="account-notice" role="status">{authNotice}</p>}
           {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
           {createdQuoteForPdf && <div className="quote-created-notice" role="status">
             <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
@@ -2602,6 +2610,7 @@ function App() {
   const [user, setUser] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [authError, setAuthError] = useState('')
+  const [authNotice, setAuthNotice] = useState('')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -2623,6 +2632,7 @@ function App() {
       if (error.status !== 401) throw error
     }
     setUser(null)
+    setAuthNotice('You have signed out successfully.')
   }
 
   async function updateProfile(profile) {
@@ -2640,9 +2650,17 @@ function App() {
 
   return user
     ? user.role === 'admin'
-      ? <Dashboard user={user} onLogout={signOut} onProfileUpdate={updateProfile} />
-      : <CustomerPortal user={user} onLogout={signOut} onProfileUpdate={updateProfile} />
-    : <Login initialError={authError} onLogin={(authenticatedUser) => { setUser(authenticatedUser); setAuthError('') }} />
+      ? <Dashboard user={user} onLogout={signOut} onProfileUpdate={updateProfile} authNotice={authNotice} />
+      : <CustomerPortal user={user} onLogout={signOut} onProfileUpdate={updateProfile} authNotice={authNotice} />
+    : <Login
+      initialError={authError}
+      successMessage={authNotice}
+      onLogin={(authenticatedUser, message) => {
+        setUser(authenticatedUser)
+        setAuthError('')
+        setAuthNotice(message)
+      }}
+    />
 }
 
 export default App
