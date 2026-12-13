@@ -20,6 +20,7 @@ from app.auth import (
     SESSION_SECRET,
     authenticate_user,
     create_captcha_challenge,
+    create_notifications,
     create_password_reset_otp,
     create_quotation,
     create_user,
@@ -28,10 +29,15 @@ from app.auth import (
     get_current_user,
     get_user_by_email,
     initialize_auth_database,
+    deactivate_customer,
     list_quotations,
+    list_notifications,
     list_users,
     hash_password_bcrypt,
     invalidate_password_reset_otp,
+    mark_all_notifications_read,
+    mark_notification_read,
+    reactivate_customer,
     update_user_profile,
     update_user_password,
     update_quotation_status,
@@ -287,6 +293,63 @@ def _quote_response(
     return response
 
 
+def _notify_users(user_ids: list[int], kind: str, title: str, message: str):
+    create_notifications(user_ids, kind, title, message)
+
+
+def _notify_admins(kind: str, title: str, message: str):
+    admin_ids = [
+        account["id"] for account in list_users()
+        if account["role"] == "admin" and account["is_active"]
+    ]
+    _notify_users(admin_ids, kind, title, message)
+
+
+def _notify_customers(kind: str, title: str, message: str):
+    customer_ids = [
+        account["id"] for account in list_users()
+        if account["role"] == "user" and account["is_active"]
+    ]
+    _notify_users(customer_ids, kind, title, message)
+
+
+def _notify_route_pricing_change(route_id: str, change: str):
+    route = route_agent.get_route(route_id)
+    if route is None:
+        route_label = route_id
+    else:
+        route_label = f"{route['origin']} → {route['destination']}"
+
+    details = change
+    pricing_result = None
+    if route is not None:
+        pricing_result = quotation_service.price_route(
+            route_id=route_id,
+            base_freight=route["base_freight_usd"],
+            containers=1,
+        )
+    if pricing_result and pricing_result["status"] == "success":
+        pricing = pricing_result["pricing"]
+        margin = pricing_result["margin"]
+        details += (
+            f" · Estimate ${margin['selling_price_per_container_usd']:,.2f}/container"
+            f" · margin {margin['target_margin_percent']:g}%"
+            f" · base ${pricing['base_freight_usd']:,.2f}"
+            f" · fuel ${pricing['fuel_surcharge_usd']:,.2f}"
+            f" · port ${pricing['port_charge_usd']:,.2f}"
+            f" · risk ${pricing['risk_surcharge_usd']:,.2f}"
+            f" · demand ×{pricing['demand_factor']:g}."
+        )
+    elif route is not None and pricing_result and "unavailable" not in change.lower():
+        details += " · Price unavailable."
+
+    _notify_customers(
+        "pricing",
+        f"Price updated · {route_label}",
+        details,
+    )
+
+
 @app.get("/")
 def home():
     return {
@@ -332,6 +395,11 @@ def login(payload: LoginRequest, request: Request):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
+        )
+    if not user.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
         )
 
     _start_session(request, user)
@@ -501,6 +569,36 @@ def current_user_endpoint(user: dict = Depends(get_current_user)):
     return {"user": user}
 
 
+@app.get("/api/notifications")
+def user_notifications(user: dict = Depends(get_current_user)):
+    notifications = list_notifications(user["id"])
+    return {
+        "notifications": notifications,
+        "unread_count": sum(
+            notification["read_at"] is None for notification in notifications
+        ),
+    }
+
+
+@app.patch("/api/notifications/read-all")
+def read_all_notifications(user: dict = Depends(get_current_user)):
+    mark_all_notifications_read(user["id"])
+    return {"message": "All notifications marked as read."}
+
+
+@app.patch("/api/notifications/{notification_id}/read")
+def read_notification(
+    notification_id: int,
+    user: dict = Depends(get_current_user),
+):
+    if not mark_notification_read(notification_id, user["id"]):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Notification not found or already read.",
+        )
+    return {"message": "Notification marked as read."}
+
+
 @app.patch("/api/auth/profile")
 def edit_profile(
     payload: ProfileUpdateRequest,
@@ -594,6 +692,7 @@ def admin_update_route(
     payload: RouteInput,
     _user: dict = Depends(get_current_admin),
 ):
+    previous_route = route_agent.get_route(route_id)
     try:
         route = route_agent.update_route(route_id, payload.model_dump())
     except ValueError as error:
@@ -605,6 +704,11 @@ def admin_update_route(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Route not found.",
+        )
+    if previous_route and previous_route["base_freight_usd"] != route["base_freight_usd"]:
+        _notify_route_pricing_change(
+            route_id,
+            "Base freight updated.",
         )
     return {"route": route}
 
@@ -649,6 +753,10 @@ def admin_create_pricing(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(error),
         ) from error
+    _notify_route_pricing_change(
+        pricing["route_id"],
+        "Pricing added.",
+    )
     return {"pricing": pricing}
 
 
@@ -658,6 +766,7 @@ def admin_update_pricing(
     payload: PricingInput,
     _user: dict = Depends(get_current_admin),
 ):
+    previous_pricing = pricing_agent.get_pricing(pricing_id)
     if route_agent.get_route(payload.route_id) is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -678,6 +787,15 @@ def admin_update_pricing(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Pricing record not found.",
         )
+    if previous_pricing and previous_pricing["route_id"] != pricing["route_id"]:
+        _notify_route_pricing_change(
+            previous_pricing["route_id"],
+            "Pricing moved; quotes unavailable on this route.",
+        )
+    _notify_route_pricing_change(
+        pricing["route_id"],
+        "Pricing updated.",
+    )
     return {"pricing": pricing}
 
 
@@ -686,10 +804,16 @@ def admin_delete_pricing(
     pricing_id: str,
     _user: dict = Depends(get_current_admin),
 ):
+    pricing = pricing_agent.get_pricing(pricing_id)
     if not pricing_agent.delete_pricing(pricing_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Pricing record not found.",
+        )
+    if pricing is not None:
+        _notify_route_pricing_change(
+            pricing["route_id"],
+            "Pricing removed; quotes unavailable.",
         )
     return {"message": "Pricing record deleted successfully."}
 
@@ -762,7 +886,7 @@ def request_quotation(
                 account
                 for account in list_users()
                 if account["id"] == payload.customer_user_id
-                and account["role"] == "user"
+                and account["is_active"]
             ),
             None,
         )
@@ -810,6 +934,34 @@ def request_quotation(
         for quote in list_quotations(quotation_user_id)
         if quote["id"] == quote_id
     )
+    quote_label = f"Q-{quote_id:04d}"
+    container_count = (
+        f"{payload.containers} "
+        f"{'container' if payload.containers == 1 else 'containers'}"
+    )
+    quote_summary = (
+        f"{route['origin']} → {route['destination']} · {payload.cargo_type} · "
+        f"{container_count}."
+    )
+    if user["role"] == "admin" and payload.customer_user_id is not None:
+        _notify_users(
+            [quotation_user_id],
+            "quotation",
+            f"Quote created · {quote_label}",
+            quote_summary,
+        )
+    elif user["role"] != "admin":
+        _notify_users(
+            [quotation_user_id],
+            "quotation",
+            f"Quote submitted · {quote_label}",
+            quote_summary,
+        )
+        _notify_admins(
+            "quotation",
+            f"New quote · {quote_label}",
+            f"{customer_name} ({user['email']}) · {quote_summary}",
+        )
     return _quote_response(
         quote,
         pricing_result,
@@ -830,6 +982,79 @@ def admin_quotations(_user: dict = Depends(get_current_admin)):
 @app.get("/api/admin/users")
 def admin_users(_user: dict = Depends(get_current_admin)):
     return {"users": list_users()}
+
+
+@app.get("/api/admin/users/deactivated")
+def admin_deactivated_users(_user: dict = Depends(get_current_admin)):
+    return {
+        "users": [
+            account
+            for account in list_users()
+            if account["role"] == "user" and account["deactivated_at"] is not None
+        ]
+    }
+
+
+@app.patch("/api/admin/users/{user_id}/deactivate")
+def admin_deactivate_customer(
+    user_id: int,
+    current_admin: dict = Depends(get_current_admin),
+):
+    customer = next(
+        (
+            account for account in list_users()
+            if account["id"] == user_id and account["role"] == "user"
+        ),
+        None,
+    )
+    if customer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer account not found.",
+        )
+    if not customer["is_active"] or not deactivate_customer(user_id, current_admin["id"]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Customer account is already deactivated.",
+        )
+    updated_customer = next(
+        account for account in list_users() if account["id"] == user_id
+    )
+    return {
+        "message": "Customer deactivated. Account and quotations were kept.",
+        "user": updated_customer,
+    }
+
+
+@app.patch("/api/admin/users/{user_id}/reactivate")
+def admin_reactivate_customer(
+    user_id: int,
+    _user: dict = Depends(get_current_admin),
+):
+    customer = next(
+        (
+            account for account in list_users()
+            if account["id"] == user_id and account["role"] == "user"
+        ),
+        None,
+    )
+    if customer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer account not found.",
+        )
+    if customer["is_active"] or not reactivate_customer(user_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Customer account is already active.",
+        )
+    updated_customer = next(
+        account for account in list_users() if account["id"] == user_id
+    )
+    return {
+        "message": "Customer reactivated. They can sign in again.",
+        "user": updated_customer,
+    }
 
 
 @app.get("/api/admin/users/{user_id}/quotations")
@@ -871,7 +1096,6 @@ def admin_delete_user(
             detail="User not found.",
         )
     return {"message": "User deleted successfully."}
-
 
 
 @app.post("/api/admin/users", status_code=status.HTTP_201_CREATED)
@@ -937,6 +1161,10 @@ def admin_update_quotation_status(
             detail=f"Status must be one of: {', '.join(sorted(valid_statuses))}",
         )
 
+    previous_quote = next(
+        (quote for quote in list_quotations() if quote["id"] == quote_id),
+        None,
+    )
     success = update_quotation_status(quote_id, match)
     if not success:
         raise HTTPException(
@@ -949,6 +1177,13 @@ def admin_update_quotation_status(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Quotation was updated but could not be reloaded.",
+        )
+    if previous_quote and previous_quote["status"] != match:
+        _notify_users(
+            [previous_quote["created_by"]],
+            "quotation",
+            f"Quote status · Q-{quote_id:04d}",
+            f"New status: {match}.",
         )
     return {
         "message": f"Quotation status updated to {match}",
@@ -985,6 +1220,10 @@ def admin_update_shipment_status(
             detail=f"Shipment status must be one of: {', '.join(valid_statuses)}",
         )
 
+    previous_quote = next(
+        (quote for quote in list_quotations() if quote["id"] == quote_id),
+        None,
+    )
     success = update_shipment_status(quote_id, match)
     if not success:
         raise HTTPException(
@@ -997,6 +1236,13 @@ def admin_update_shipment_status(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Quotation was updated but could not be reloaded.",
+        )
+    if previous_quote and previous_quote["shipment_status"] != match:
+        _notify_users(
+            [previous_quote["created_by"]],
+            "shipment",
+            f"Shipment update · Q-{quote_id:04d}",
+            f"New status: {match}.",
         )
     return {
         "message": f"Shipment status updated to {match}",

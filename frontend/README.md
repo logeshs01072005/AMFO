@@ -1,16 +1,22 @@
-# React + Vite
+# AMFO frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The React and Vite frontend provides the public sign-in and registration page, customer portal, and administrator portal.
 
-Currently, two official plugins are available:
+## Run locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+From `frontend`:
 
-## React Compiler
+```powershell
+npm install
+npm run dev
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+The frontend connects to `http://127.0.0.1:8000` by default. Set `VITE_API_BASE_URL` when the backend is hosted elsewhere.
 
-## Expanding the Oxlint configuration
+## Notifications and support
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+Both portals have an account-specific notification center backed by the backend API. Notifications refresh every 10 seconds and include customer quotation requests, quotation and shipment status changes, and route pricing updates.
+
+The public sign-in page and customer portal provide a customer-support email link to `amfosupport@gmail.com`. Verify that this mailbox is configured and monitored before using the site for customer support. The link opens the customer's mail application; it does not create an in-portal support ticket or admin notification.
+
+Run `npm run build` to create the production bundle, and `npm run lint` to check the frontend.

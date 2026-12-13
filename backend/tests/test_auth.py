@@ -41,6 +41,14 @@ def post_with_captcha(client, path, payload):
 
 
 class AuthenticationTests(unittest.TestCase):
+    def delete_notification(self, notification_id):
+        with auth.database_connection() as connection:
+            connection.execute(
+                "DELETE FROM notifications WHERE id = ?",
+                (notification_id,),
+            )
+            connection.commit()
+
     def remove_pricing_for_route(self, route_id):
         agent = main.pricing_agent
         original_pricing = agent.pricing
@@ -48,6 +56,85 @@ class AuthenticationTests(unittest.TestCase):
             agent.pricing["route_id"] != route_id
         ].copy()
         self.addCleanup(setattr, agent, "pricing", original_pricing)
+
+    def test_admin_can_deactivate_and_reactivate_customer_without_deleting_quotations(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "deactivation@example.com",
+            "deactivation-password",
+            "Deactivation Customer",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+        quote_id = auth.create_quotation(
+            customer["id"],
+            customer["full_name"],
+            "R001",
+            "electronics",
+            2,
+        )
+
+        with patch.object(main.supabase_auth, "is_configured", return_value=False):
+            with TestClient(main.app) as client:
+                self.assertEqual(
+                    post_with_captcha(
+                        client,
+                        "/api/auth/login",
+                        {
+                            "email": "admin@example.com",
+                            "password": "a-secure-test-password-2026",
+                        },
+                    ).status_code,
+                    200,
+                )
+                response = client.patch(
+                    f"/api/admin/users/{customer['id']}/deactivate"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["user"]["is_active"], 0)
+                self.assertIsNotNone(response.json()["user"]["deactivated_at"])
+                self.assertIn(
+                    customer["id"],
+                    [
+                        account["id"]
+                        for account in client.get(
+                            "/api/admin/users/deactivated"
+                        ).json()["users"]
+                    ],
+                )
+                self.assertEqual(
+                    post_with_captcha(
+                        client,
+                        "/api/auth/login",
+                        {
+                            "email": customer["email"],
+                            "password": "deactivation-password",
+                        },
+                    ).status_code,
+                    401,
+                )
+                self.assertIn(
+                    quote_id,
+                    [quote["id"] for quote in auth.list_quotations(customer["id"])],
+                )
+                reactivated = client.patch(
+                    f"/api/admin/users/{customer['id']}/reactivate"
+                )
+                self.assertEqual(reactivated.status_code, 200)
+                self.assertEqual(reactivated.json()["user"]["is_active"], 1)
+                customer_login = post_with_captcha(
+                    client,
+                    "/api/auth/login",
+                    {
+                        "email": customer["email"],
+                        "password": "deactivation-password",
+                    },
+                )
+
+        self.assertEqual(customer_login.status_code, 200)
+        self.assertIn(
+            quote_id,
+            [quote["id"] for quote in auth.list_quotations(customer["id"])],
+        )
 
     def test_captcha_is_required_and_single_use_after_attempt(self):
         with TestClient(main.app) as client:
@@ -82,6 +169,119 @@ class AuthenticationTests(unittest.TestCase):
                 json={**payload, "captcha_answer": str(answer)},
             )
             self.assertEqual(reused_challenge.status_code, 400)
+
+    def test_customer_quotation_and_admin_status_change_create_private_notifications(self):
+        email = "notifications-customer@example.com"
+        with TestClient(main.app) as client:
+            admin_login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": "admin@example.com",
+                    "password": "a-secure-test-password-2026",
+                },
+            )
+            self.assertEqual(admin_login.status_code, 200)
+
+            registration = post_with_captcha(
+                client,
+                "/api/auth/register",
+                {
+                    "full_name": "Notifications Customer",
+                    "email": email,
+                    "password": "notifications-customer-password",
+                },
+            )
+            self.assertEqual(registration.status_code, 201)
+            customer_id = registration.json()["user"]["id"]
+            self.addCleanup(auth.delete_user, customer_id)
+
+            routes = client.get("/api/routes").json()["routes"]
+            route = next(item for item in routes if item["pricing_status"] == "success")
+            quote_response = client.post(
+                "/api/quotations",
+                json={
+                    "route_id": route["route_id"],
+                    "cargo_type": "electronics",
+                    "containers": 2,
+                },
+            )
+            self.assertEqual(quote_response.status_code, 201)
+            quote_id = quote_response.json()["id"]
+
+            self.assertEqual(client.post("/api/auth/logout").status_code, 200)
+            self.assertEqual(
+                post_with_captcha(
+                    client,
+                    "/api/auth/login",
+                    {
+                        "email": "admin@example.com",
+                        "password": "a-secure-test-password-2026",
+                    },
+                ).status_code,
+                200,
+            )
+            admin_notifications = client.get("/api/notifications").json()
+            self.assertEqual(admin_notifications["unread_count"], 1)
+            admin_notification_id = admin_notifications["notifications"][0]["id"]
+            self.addCleanup(self.delete_notification, admin_notification_id)
+            self.assertIn(
+                str(quote_id),
+                admin_notifications["notifications"][0]["title"],
+            )
+            status_update = client.patch(
+                f"/api/admin/quotations/{quote_id}/status",
+                json={"status": "Approved"},
+            )
+            self.assertEqual(status_update.status_code, 200)
+            customer_notification_id = next(
+                account["id"]
+                for account in auth.list_users()
+                if account["email"] == email
+            )
+            self.assertEqual(customer_notification_id, customer_id)
+
+            self.assertEqual(client.post("/api/auth/logout").status_code, 200)
+            self.assertEqual(
+                post_with_captcha(
+                    client,
+                    "/api/auth/login",
+                    {
+                        "email": email,
+                        "password": "notifications-customer-password",
+                    },
+                ).status_code,
+                200,
+            )
+            customer_notifications = client.get("/api/notifications").json()
+            self.assertEqual(customer_notifications["unread_count"], 2)
+            self.assertTrue(
+                any(
+                    "Quote submitted" in notification["title"]
+                    for notification in customer_notifications["notifications"]
+                )
+            )
+            self.assertTrue(
+                any(
+                    "Approved" in notification["message"]
+                    for notification in customer_notifications["notifications"]
+                )
+            )
+            self.assertEqual(
+                client.patch(
+                    f"/api/notifications/{admin_notification_id}/read"
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                client.patch("/api/notifications/read-all").status_code,
+                200,
+            )
+            self.assertEqual(
+                client.get("/api/notifications").json()["unread_count"],
+                0,
+            )
+
 
     def test_existing_quotation_table_gets_shipment_fields(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -269,6 +469,12 @@ class AuthenticationTests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(login.status_code, 200)
+                    pricing_customer = auth.create_user(
+                        "pricing-notifications@example.com",
+                        "pricing-notifications-password",
+                        "Pricing Notifications",
+                    )
+                    self.addCleanup(auth.delete_user, pricing_customer["id"])
 
                     records = client.get("/api/admin/pricing")
                     self.assertEqual(records.status_code, 200)
@@ -300,6 +506,14 @@ class AuthenticationTests(unittest.TestCase):
                         updated_route["selling_price_per_container_usd"],
                         2887.5,
                     )
+                    pricing_notification = auth.list_notifications(
+                        pricing_customer["id"]
+                    )[0]
+                    self.assertIn("$125.00", pricing_notification["message"])
+                    self.assertIn("$75.00", pricing_notification["message"])
+                    self.assertIn("$50.00", pricing_notification["message"])
+                    self.assertIn("20%", pricing_notification["message"])
+                    self.assertIn("$2,887.50", pricing_notification["message"])
 
                     created = client.post(
                         "/api/admin/pricing",
@@ -737,6 +951,22 @@ class AuthenticationTests(unittest.TestCase):
             self.assertEqual(
                 [quote["id"] for quote in customer_quotes],
                 [assigned_quote_id],
+            )
+
+            admin_user_id = auth.get_user_by_email("admin@example.com")["id"]
+            admin_purchase = client.post(
+                "/api/quotations",
+                json={
+                    "customer_user_id": admin_user_id,
+                    "route_id": "R001",
+                    "cargo_type": "electronics",
+                    "containers": 1,
+                },
+            )
+            self.assertEqual(admin_purchase.status_code, 201)
+            self.assertEqual(
+                admin_purchase.json()["customer_email"],
+                "admin@example.com",
             )
 
             self.assertEqual(client.post("/api/auth/logout").status_code, 200)

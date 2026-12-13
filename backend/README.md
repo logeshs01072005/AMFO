@@ -15,7 +15,7 @@ cd D:\AMFO\frontend
 npm run dev
 ```
 
-Sign in on the Vite page with the configured admin email and password. There are no default admin credentials or public admin registration. Login and customer-account creation use a local, one-use math CAPTCHA challenge that expires after five minutes. Regular customers can create accounts from the login screen, and signed-in admins can also create customer accounts from the dashboard. Account creation captures optional organization, phone, country, state/province, street address, and postal code details; users can edit their profile details from either dashboard. Designation is managed from profile editing rather than account creation.
+Sign in on the Vite page with the configured admin email and password. There are no default admin credentials or public admin registration. Login and customer-account creation use a local, one-use math CAPTCHA challenge that expires after five minutes. Regular customers can create accounts from the login screen, and signed-in admins can also create customer accounts from the dashboard. Account creation captures optional organization, phone, country, state/province, street address, and postal code details; users can edit their profile details from either dashboard. Designation is managed from profile editing rather than account creation. Admins can permanently delete a customer account and its quotations from **Customer Details**.
 
 The frontend uses `http://127.0.0.1:8000` by default. Open the frontend at `http://127.0.0.1:5173` so the browser sends its session cookie to the API. Set `VITE_API_BASE_URL` when the API is hosted elsewhere.
 
@@ -29,7 +29,13 @@ The API reads `app\agents\data\pricing.csv`. Administrators can add, edit, and d
 
 `POST /api/quotations` prices the customer's selected route before saving the quotation. `POST /api/quotations/generate` first selects a route, then uses the same pricing flow. Both apply the matching row in `app\agents\data\pricing.csv`, calculate operating and demand-adjusted costs, and apply the target margin to produce the selling price. Customer responses include the cost and margin breakdown and final quotation, but omit per-container and total profit amounts; admins see profit per quotation in the quotations table and details, plus total quoted profit on the admin dashboard. A new quotation is rejected if the selected route has no pricing row instead of silently using base freight. Older quotations without pricing data remain visible with pricing marked unavailable.
 
-Administrators creating a quotation can select a registered customer account. The quotation is associated with that account and appears in the customer's quotation list when they sign in; creating an account first is required.
+Administrators creating a quotation can select any active account, including their own admin account. The quotation is associated with that account and appears in that account's quotation list when they sign in.
+
+## Notifications and customer support
+
+The notification bell is available in both portals. Customer quotation requests notify administrators; quotation-status and shipment-status changes notify the affected customer. Route base-freight changes and pricing additions, edits, or removals notify customer accounts with the affected route and the updated price components, target margin, and estimated selling price when available. Notifications are stored per account in SQLite, polled by the portals, and can be marked read individually or all at once.
+
+The public sign-in page and customer portal link to customer support at `amfosupport@gmail.com` using an email link. Confirm that this mailbox is owned, monitored, and configured to receive support requests before presenting it as a live contact channel. The email link opens the customer's mail application; it does not create an in-portal support ticket or admin notification.
 
 ## Tests
 

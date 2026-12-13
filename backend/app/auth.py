@@ -161,6 +161,25 @@ def initialize_auth_database():
                 connection.execute(
                     f"ALTER TABLE users ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
                 )
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(users)").fetchall()
+        }
+        for column, definition in (
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("deactivated_at", "TEXT"),
+            ("deactivated_by", "INTEGER REFERENCES users(id)"),
+        ):
+            if column not in columns:
+                connection.execute(
+                    f"ALTER TABLE users ADD COLUMN {column} {definition}"
+                )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS users_deactivation_idx
+            ON users(role, deactivated_at)
+            """
+        )
         if "phone_verified" in columns:
             connection.execute("ALTER TABLE users DROP COLUMN phone_verified")
         connection.execute(
@@ -177,6 +196,25 @@ def initialize_auth_database():
                 shipment_status_updated_at TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                read_at TEXT
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS notifications_user_created_idx
+            ON notifications(user_id, id DESC)
             """
         )
         quotation_columns = {
@@ -259,7 +297,7 @@ def authenticate_user(email: str, password: str):
         user = connection.execute(
             """
             SELECT id, email, password_hash, role, full_name, pronouns, organization,
-                   designation, phone, country, state, address, pincode
+                   designation, phone, country, state, address, pincode, is_active
             FROM users WHERE email = ?
             """,
             (_normalize_email(email),),
@@ -267,7 +305,7 @@ def authenticate_user(email: str, password: str):
 
     stored_hash = user["password_hash"] if user is not None else _DUMMY_PASSWORD_HASH
     password_matches = verify_password(password, stored_hash)
-    if user is None or not password_matches:
+    if user is None or not password_matches or not user["is_active"]:
         return None
     return {
         "id": user["id"],
@@ -282,6 +320,7 @@ def authenticate_user(email: str, password: str):
         "state": user["state"],
         "address": user["address"],
         "pincode": user["pincode"],
+        "is_active": bool(user["is_active"]),
     }
 
 
@@ -290,7 +329,8 @@ def get_user_by_email(email: str):
         user = connection.execute(
             """
             SELECT id, email, role, full_name, pronouns, organization, designation, phone,
-                   country, state, address, pincode
+                   country, state, address, pincode, is_active, deactivated_at,
+                   deactivated_by
             FROM users WHERE email = ?
             """,
             (_normalize_email(email),),
@@ -507,6 +547,7 @@ def create_user(email: str, password: str, full_name: str, profile: dict | None 
         "email": normalized_email,
         "role": "user",
         "full_name": full_name.strip(),
+        "is_active": True,
         **profile_values,
     }
 
@@ -554,7 +595,8 @@ def update_user_profile(user_id: int, updates: dict):
         user = connection.execute(
             """
             SELECT id, email, role, full_name, pronouns, organization, designation, phone,
-                   country, state, address, pincode
+                   country, state, address, pincode, is_active, deactivated_at,
+                   deactivated_by
             FROM users WHERE id = ?
             """,
             (user_id,),
@@ -634,15 +676,46 @@ def list_users():
             """
             SELECT u.id, u.email, u.full_name, u.pronouns, u.organization, u.designation,
                    u.phone, u.country, u.state, u.address, u.pincode,
-                   u.role, u.created_at,
+                   u.role, u.created_at, u.is_active, u.deactivated_at,
+                   u.deactivated_by, actor.email AS deactivated_by_email,
                    COUNT(q.id) AS total_quotes
             FROM users u
             LEFT JOIN quotations q ON q.created_by = u.id
+            LEFT JOIN users actor ON actor.id = u.deactivated_by
             GROUP BY u.id
             ORDER BY u.id DESC
             """
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def deactivate_customer(user_id: int, admin_id: int):
+    with database_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE users
+            SET is_active = 0, deactivated_at = CURRENT_TIMESTAMP,
+                deactivated_by = ?
+            WHERE id = ? AND role = 'user' AND is_active = 1
+            """,
+            (admin_id, user_id),
+        )
+        connection.commit()
+        return cursor.rowcount == 1
+
+
+def reactivate_customer(user_id: int):
+    with database_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE users
+            SET is_active = 1
+            WHERE id = ? AND role = 'user' AND is_active = 0
+            """,
+            (user_id,),
+        )
+        connection.commit()
+        return cursor.rowcount == 1
 
 
 def delete_user(user_id: int):
@@ -653,6 +726,63 @@ def delete_user(user_id: int):
         )
         connection.commit()
         return cursor.rowcount > 0
+
+
+def create_notifications(user_ids: list[int], kind: str, title: str, message: str):
+    unique_user_ids = sorted(set(user_ids))
+    if not unique_user_ids:
+        return
+    with database_connection() as connection:
+        connection.executemany(
+            """
+            INSERT INTO notifications (user_id, kind, title, message)
+            VALUES (?, ?, ?, ?)
+            """,
+            [(user_id, kind, title, message) for user_id in unique_user_ids],
+        )
+        connection.commit()
+
+
+def list_notifications(user_id: int):
+    with database_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, kind, title, message, created_at, read_at
+            FROM notifications
+            WHERE user_id = ?
+            ORDER BY id DESC
+            LIMIT 100
+            """,
+            (user_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def mark_notification_read(notification_id: int, user_id: int):
+    with database_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE notifications
+            SET read_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND user_id = ? AND read_at IS NULL
+            """,
+            (notification_id, user_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+
+
+def mark_all_notifications_read(user_id: int):
+    with database_connection() as connection:
+        connection.execute(
+            """
+            UPDATE notifications
+            SET read_at = CURRENT_TIMESTAMP
+            WHERE user_id = ? AND read_at IS NULL
+            """,
+            (user_id,),
+        )
+        connection.commit()
 
 
 
@@ -668,7 +798,8 @@ def get_current_user(request: Request):
         user = connection.execute(
             """
             SELECT id, email, role, full_name, pronouns, organization, designation, phone,
-                   country, state, address, pincode
+                   country, state, address, pincode, is_active, deactivated_at,
+                   deactivated_by
             FROM users WHERE id = ?
             """,
             (user_id,),
@@ -679,6 +810,12 @@ def get_current_user(request: Request):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required.",
+        )
+    if not user["is_active"]:
+        request.session.clear()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account has been deactivated.",
         )
     return {
         "id": user["id"],
@@ -693,6 +830,9 @@ def get_current_user(request: Request):
         "state": user["state"],
         "address": user["address"],
         "pincode": user["pincode"],
+        "is_active": bool(user["is_active"]),
+        "deactivated_at": user["deactivated_at"],
+        "deactivated_by": user["deactivated_by"],
     }
 
 

@@ -4,6 +4,7 @@ import ForgotPassword from './ForgotPassword'
 import './App.css'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const SUPPORT_EMAIL = 'amfosupport@gmail.com'
 const SHIPMENT_STATUSES = [
   'Not booked',
   'Booked',
@@ -56,6 +57,10 @@ function formatUsd(value) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(value)
+}
+
+function isAccountActive(account) {
+  return account.is_active !== false && account.is_active !== 0
 }
 
 function downloadQuotationPdf(quote) {
@@ -337,6 +342,7 @@ function quoteFromApi(quote) {
     totalProfit: quote.total_profit_usd,
     totalQuotation,
     pricingError: quote.pricing_error,
+    createdAt: quote.created_at,
     date: dateFormatted,
     dayOfWeek: dayOfWeek,
     transitDays: transitDays,
@@ -419,6 +425,7 @@ function Icon({ name, size = 18 }) {
     close: 'M18 6 6 18M6 6l12 12',
     check: 'm5 12 4 4L19 6',
     clock: 'M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+    mail: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm18 2-10 7L2 7',
     logout: 'M10 17l5-5-5-5M15 12H3M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7',
     trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6',
     compass: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Zm4.24-14.24-2.83 7.07-7.07 2.83 2.83-7.07 7.07-2.83Z',
@@ -438,6 +445,136 @@ function Brand({ inverse = false }) {
       <span className="brand-mark" aria-hidden="true"><Icon name="ship" size={21} /></span>
       <span className="brand-name">AMFO<span>.</span></span>
     </div>
+  )
+}
+
+function NotificationBell() {
+  const [notifications, setNotifications] = useState([])
+  const [isOpen, setIsOpen] = useState(false)
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState('')
+  const unreadCount = notifications.filter((notification) => !notification.read_at).length
+
+  const loadNotifications = useCallback(async () => {
+    try {
+      const result = await apiRequest('/api/notifications')
+      setNotifications(result.notifications)
+      setError('')
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setIsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const initialLoad = window.setTimeout(loadNotifications, 0)
+    const timer = window.setInterval(loadNotifications, 10000)
+    return () => {
+      window.clearTimeout(initialLoad)
+      window.clearInterval(timer)
+    }
+  }, [loadNotifications])
+
+  async function markAsRead(notificationId) {
+    setError('')
+    try {
+      await apiRequest(`/api/notifications/${notificationId}/read`, { method: 'PATCH' })
+      setNotifications((current) => current.map((notification) => (
+        notification.id === notificationId
+          ? { ...notification, read_at: new Date().toISOString() }
+          : notification
+      )))
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  async function markAllAsRead() {
+    setError('')
+    try {
+      await apiRequest('/api/notifications/read-all', { method: 'PATCH' })
+      setNotifications((current) => current.map((notification) => (
+        notification.read_at
+          ? notification
+          : { ...notification, read_at: new Date().toISOString() }
+      )))
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  function formatNotificationDate(value) {
+    const date = new Date(`${value.replace(' ', 'T')}Z`)
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  }
+
+  return (
+    <div className="notification-area">
+      <button
+        className="icon-button notification-button"
+        type="button"
+        aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ''}`}
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+        onClick={() => {
+          const opening = !isOpen
+          setIsOpen(opening)
+          if (opening) loadNotifications()
+        }}
+      >
+        <Icon name="bell" size={19} />
+        {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+      </button>
+      {isOpen && <section className="notification-popover" role="dialog" aria-label="Notifications">
+        <header className="notification-heading">
+          <div><strong>Notifications</strong><small>{unreadCount ? `${unreadCount} unread` : 'You’re all caught up'}</small></div>
+          {unreadCount > 0 && <button type="button" onClick={markAllAsRead}>Mark all read</button>}
+        </header>
+        {error && <p className="notification-error" role="alert">{error}</p>}
+        {isLoading
+          ? <p className="notification-empty">Loading notifications…</p>
+          : notifications.length
+            ? <div className="notification-list">{notifications.map((notification) => (
+              <article
+                className={`notification-item${notification.read_at ? '' : ' unread'}`}
+                key={notification.id}
+              >
+                <span className={`notification-kind kind-${notification.kind}`}><Icon name={notification.kind === 'pricing' ? 'settings' : notification.kind === 'shipment' ? 'ship' : 'file'} size={15} /></span>
+                <div className="notification-copy">
+                  <strong>{notification.title}</strong>
+                  <p>{notification.message}</p>
+                  <time>{formatNotificationDate(notification.created_at)}</time>
+                </div>
+                {!notification.read_at && <button
+                  className="notification-mark-read"
+                  type="button"
+                  aria-label={`Mark ${notification.title} as read`}
+                  onClick={() => markAsRead(notification.id)}
+                >Mark read</button>}
+              </article>
+            ))}</div>
+            : <p className="notification-empty">Updates about quotations and pricing will appear here.</p>}
+      </section>}
+    </div>
+  )
+}
+
+function SupportPage() {
+  return (
+    <section className="support-page">
+      <div className="form-kicker">AMFO CUSTOMER CARE</div>
+      <h1>How can we help?</h1>
+      <p>Contact our support team for help with your account, quotations, route pricing, or shipment updates.</p>
+      <article className="support-contact-card">
+        <span className="support-contact-icon"><Icon name="mail" size={22} /></span>
+        <div><span className="customer-card-label">EMAIL SUPPORT</span><strong>{SUPPORT_EMAIL}</strong><small>Include your account email and quotation ID if relevant.</small></div>
+        <a className="primary-button" href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('AMFO customer support')}`}>Email support <Icon name="arrow" size={15} /></a>
+      </article>
+      <p className="support-response-note">Please do not include passwords or payment details in your message.</p>
+    </section>
   )
 }
 
@@ -715,7 +852,7 @@ function Login({ onLogin, initialError, successMessage }) {
           {(isLogin || isRegister) && <div className="demo-notice"><span className="notice-icon"><Icon name="check" size={14} /></span><span><strong>Account access</strong> — the same sign-in works for customer and administrator accounts.</span></div>}
             </>}
         </div>
-        <footer className="login-legal"><span>© 2026 AMFO</span><span>Privacy</span><span>Terms</span><span className="help-link">Need help? Contact your AMFO administrator.</span></footer>
+        <footer className="login-legal"><span>© 2026 AMFO</span><span>Privacy</span><span>Terms</span><a className="help-link" href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('AMFO customer support')}`}>Need help? Contact customer support</a></footer>
       </section>
     </main>
   )
@@ -770,9 +907,9 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
         </div>
         <form onSubmit={handleSubmit}>
           {customers && <>
-            <label htmlFor="quote-customer">Customer account</label>
+            <label htmlFor="quote-customer">Quotation account</label>
             <select id="quote-customer" autoFocus value={form.customer_user_id} onChange={(event) => setForm((current) => ({ ...current, customer_user_id: event.target.value }))}>
-              <option value="">Select a customer account</option>
+              <option value="">Select an account</option>
               {customers.map((customer) => <option key={customer.id} value={customer.id}>
                 {customer.full_name || customer.email} ({customer.email})
               </option>)}
@@ -1474,6 +1611,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
         <nav className="customer-nav" aria-label="Customer navigation">
           <button className={activePage === 'dashboard' ? 'active' : ''} type="button" aria-current={activePage === 'dashboard' ? 'page' : undefined} onClick={returnToDashboard}>Dashboard</button>
           <button className={activePage === 'profile' ? 'active' : ''} type="button" aria-current={activePage === 'profile' ? 'page' : undefined} onClick={() => { setActivePage('profile'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>My profile</button>
+          <button className={activePage === 'support' ? 'active' : ''} type="button" aria-current={activePage === 'support' ? 'page' : undefined} onClick={() => { setActivePage('support'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Support</button>
         </nav>
         <time className="topbar-date customer-topbar-date" dateTime={currentDateTime.toISOString().split('T')[0]}>
           <span>{currentDay}, {currentDate}</span>
@@ -1481,6 +1619,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
         <button className="secondary-button refresh-button" type="button" onClick={refreshData} disabled={isRefreshing}>
           <Icon name="refresh" size={15} /> {isRefreshing ? 'Refreshing…' : 'Refresh'}
         </button>
+        <NotificationBell />
         <div className="customer-account">
           <span><strong>{displayName}</strong><small>{user.email}</small></span>
           <button className="exit-button" type="button" onClick={returnToDashboard} aria-label="Return to customer dashboard" title="Return to customer dashboard">
@@ -1527,7 +1666,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               <div className="profile-address"><span>Address</span><strong>{user.address || 'Not provided'}</strong></div>
             </div>
           </section>
-        </> : <>
+        </> : activePage === 'support' ? <SupportPage /> : <>
         <section className="customer-insights" aria-label="Route intelligence overview">
           <article><span>My quotations</span><strong>{quotes.length}</strong><small>Total requests submitted</small></article>
           <article><span>Awaiting review</span><strong>{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</strong><small>Pending or in review</small></article>
@@ -1866,7 +2005,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     })
   }, [pricingRecords, routes, pricingSearchQuery])
   const customerAccounts = useMemo(
-    () => usersList.filter((account) => account.role === 'user'),
+    () => usersList.filter(isAccountActive),
     [usersList],
   )
 
@@ -1904,6 +2043,42 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     ),
     [quotes],
   )
+  const quoteStatusData = useMemo(() => [
+    { status: 'Pending', color: '#dfa337' },
+    { status: 'In Review', color: '#7185d5' },
+    { status: 'Verified', color: '#338da0' },
+    { status: 'Approved', color: '#19836f' },
+    { status: 'Rejected', color: '#c45d53' },
+  ].map(({ status, color }) => ({
+    status,
+    color,
+    count: quotes.filter((quote) => quote.status === status).length,
+  })), [quotes])
+  const quoteTrendData = useMemo(() => {
+    const countsByDate = new Map()
+    quotes.forEach((quote) => {
+      if (!quote.createdAt) return
+      const createdAt = new Date(`${quote.createdAt.replace(' ', 'T')}Z`)
+      if (Number.isNaN(createdAt.getTime())) return
+      const key = `${createdAt.getFullYear()}-${createdAt.getMonth()}-${createdAt.getDate()}`
+      countsByDate.set(key, (countsByDate.get(key) || 0) + 1)
+    })
+
+    const today = new Date(currentDateTime)
+    today.setHours(0, 0, 0, 0)
+    return Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(today)
+      date.setDate(today.getDate() - (6 - index))
+      const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+      return {
+        key,
+        label: date.toLocaleDateString(undefined, { weekday: 'short' }),
+        count: countsByDate.get(key) || 0,
+      }
+    })
+  }, [quotes, currentDateTime])
+  const maxQuoteTrendCount = Math.max(1, ...quoteTrendData.map((day) => day.count))
+  const quoteStatusTotal = quoteStatusData.reduce((total, item) => total + item.count, 0)
 
   async function addQuote(form) {
     const result = await apiRequest('/api/quotations', {
@@ -2112,7 +2287,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     try {
       await apiRequest(`/api/admin/users/${userId}`, { method: 'DELETE' })
       setAccountNotice(`User ${userEmail} was removed.`)
-      loadUsers()
+      await loadUsers()
       // Refresh quotations as well
       const quotesRes = await apiRequest('/api/admin/quotations')
       setQuotes(quotesRes.quotations.map(quoteFromApi))
@@ -2196,7 +2371,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
             <button className="secondary-button refresh-button" type="button" onClick={refreshData} disabled={isRefreshing}>
               <Icon name="refresh" size={15} /> {isRefreshing ? 'Refreshing…' : 'Refresh'}
             </button>
-            <button className="icon-button notification-button" type="button" aria-label="Notifications"><Icon name="bell" size={19} /><i /></button>
+            <NotificationBell />
             <button className="exit-button" type="button" onClick={returnToDashboard} aria-label="Return to admin dashboard" title="Return to admin dashboard">
               <Icon name="grid" size={16} /><span>Exit</span>
             </button>
@@ -2232,6 +2407,61 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
             <article className="metric-card"><div className="metric-heading"><span>Pending review</span><span className="metric-icon amber"><Icon name="clock" size={18} /></span></div><div className="metric-number">{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</div><div className="metric-foot"><span className="metric-neutral">Awaiting verification</span></div><div className="metric-spark spark-amber"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Customer accounts</span><span className="metric-icon violet"><Icon name="users" size={18} /></span></div><div className="metric-number">{customerCount}</div><div className="metric-foot"><span className="metric-neutral">Registered customers</span></div><div className="metric-spark spark-violet"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Total quoted profit</span><span className="metric-icon teal"><Icon name="check" size={17} /></span></div><div className="metric-number profit-metric-number">{formatUsd(totalQuotedProfit)}</div><div className="metric-foot"><span className="metric-neutral">Across {pricedQuoteCount} priced quotations</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+          </section>
+
+          <section className="dashboard-charts-grid" aria-label="Quotation insights">
+            <article className="panel chart-panel">
+              <div className="chart-panel-heading">
+                <div><h2>Quotation volume</h2><p>New requests over the last seven days</p></div>
+                <span className="chart-period-label">7 days</span>
+              </div>
+              <div
+                className="quote-trend-chart"
+                role="img"
+                aria-label={`Quotations per day: ${quoteTrendData.map((day) => `${day.label} ${day.count}`).join(', ')}`}
+              >
+                {quoteTrendData.map((day) => (
+                  <div className="quote-trend-column" key={day.key} title={`${day.label}: ${day.count} quotations`}>
+                    <span className="quote-trend-value">{day.count}</span>
+                    <div className="quote-trend-bar-track">
+                      <span
+                        className="quote-trend-bar"
+                        style={{ height: day.count ? `${Math.max(8, (day.count / maxQuoteTrendCount) * 100)}%` : '0%' }}
+                      />
+                    </div>
+                    <span className="quote-trend-day">{day.label}</span>
+                  </div>
+                ))}
+              </div>
+            </article>
+
+            <article className="panel chart-panel">
+              <div className="chart-panel-heading">
+                <div><h2>Quotation status</h2><p>Current request breakdown</p></div>
+                <strong className="chart-total">{quoteStatusTotal}</strong>
+              </div>
+              <div
+                className="quote-status-chart"
+                role="img"
+                aria-label={`Quotation status counts: ${quoteStatusData.map((item) => `${item.status} ${item.count}`).join(', ')}`}
+              >
+                {quoteStatusData.map((item) => (
+                  <div className="quote-status-row" key={item.status}>
+                    <span className="quote-status-label">{item.status}</span>
+                    <span className="quote-status-track">
+                      <span
+                        className="quote-status-bar"
+                        style={{
+                          width: `${quoteStatusTotal ? (item.count / quoteStatusTotal) * 100 : 0}%`,
+                          backgroundColor: item.color,
+                        }}
+                      />
+                    </span>
+                    <strong>{item.count}</strong>
+                  </div>
+                ))}
+              </div>
+            </article>
           </section>
 
           <section className="dashboard-overview-grid" aria-label="Recent activity and route highlights">
@@ -2322,7 +2552,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
               <div className="panel-heading">
                 <div>
                   <h2>Customer accounts & access management</h2>
-                  <p>Full administrative access: inspect registered users, filter customer quotes, and manage access.</p>
+                  <p>View registered accounts, filter customer quotations, and permanently delete accounts.</p>
                 </div>
                 <button className="secondary-button" type="button" onClick={() => { setAccountNotice(''); setShowAccountForm(true) }}>
                   <Icon name="plus" size={14} /> Add customer
@@ -2579,6 +2809,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                 {!filteredPricingRecords.length && <tr><td className="empty-row" colSpan="8">{pricingError ? 'Pricing catalog could not be loaded.' : pricingRecords.length ? 'No pricing records match your search.' : 'No pricing records are currently available.'}</td></tr>}</tbody>
               </table></div>
           </article>}
+
           {activeNav === 'My profile' && <article className="panel admin-profile-panel admin-page-panel">
             <div className="panel-heading"><div><h2>Administrator profile</h2><p>Your account identity and contact information.</p></div><button className="secondary-button profile-edit-button" type="button" onClick={() => setShowProfileEditor(true)}>Edit profile</button></div>
             <div className="admin-profile-identity"><span className="profile-avatar">{displayName.charAt(0).toUpperCase()}</span><div><strong>{displayName}</strong><span>{user.email}</span><small>Administrator</small></div></div>

@@ -1,35 +1,35 @@
-# AMFO
+# AMFO — Agentic Maritime Freight Quotation & Operations Platform
 
-AMFO is a maritime freight quotation and operations platform. It provides customer and administrator portals for route search, freight quotations, pricing management, account management, and shipment milestone tracking.
+AMFO is an AI-powered maritime logistics platform providing intelligent ocean freight route intelligence, quotation workflows, live route tracking with ETAs, and role-based access for both **Administrators** and **Customers**.
 
-## Contents
+---
 
-- [Requirements](#requirements)
-- [First-time setup](#first-time-setup)
-- [Start AMFO](#start-amfo)
-- [Gmail password recovery setup](#gmail-password-recovery-setup)
-- [Using the application](#using-the-application)
-- [Pricing calculation](#pricing-calculation)
-- [API overview](#api-overview)
-- [Data and security](#data-and-security)
-- [Troubleshooting](#troubleshooting)
-- [Tests](#tests)
-- [Project structure](#project-structure)
+## 🔑 Default Sign-in Credentials
 
-## Requirements
+The platform features a unified, secure login page at `http://127.0.0.1:5173`. Access is automatically routed according to your account role:
 
-- Windows 10 or later
-- Python 3.10 or later
-- Node.js and npm compatible with the Vite version in `frontend/package.json`
-- A Supabase project for authentication
-- A Gmail account and Google App Password if password recovery is required
+| Account Type | Work Email | Password | Access Level |
+| :--- | :--- | :--- | :--- |
+| 🛡️ **Administrator** | `admin@port.com` | `Admin@12345678` | **Full Admin Panel** (all users, verification, route tracking, metrics) |
+| 👤 **Customer / User** | `admin@port1.com` | `User@12345678` | **Customer Portal** (browse routes, search, request quotes, track ETAs) |
 
-## First-time setup
+*(You can also click **"Create account"** on the login page anytime to register new customer accounts and optionally choose pronouns such as He/Him or She/Her).*
 
-### 1. Install the project dependencies
+---
 
-Open PowerShell in the project folder and run:
+## 🚀 Quick Start
 
+### Option 1: One-Click Startup (Windows)
+Double-click the **`start_servers.bat`** file in the project root:
+- Automatically boots the FastAPI backend on port `8000`
+- Automatically boots the Vite React frontend on port `5173`
+- Opens your browser to [http://127.0.0.1:5173](http://127.0.0.1:5173)
+- Backend startup reuses the saved admin and Supabase settings. Password recovery is handled in the browser with a Gmail email code.
+- For self-service password recovery, configure Gmail once in `backend\.env` using the `backend\.env.example` template. Reset requests then happen entirely in the browser.
+
+### Option 2: Manual PowerShell Launch
+
+**Terminal 1 — Backend:**
 ```powershell
 cd D:\AMFO\backend
 py -m venv venv
@@ -86,53 +86,53 @@ cd D:\AMFO\frontend
 npm run dev
 ```
 
-Keep both windows open while using AMFO. Then open [http://127.0.0.1:5173](http://127.0.0.1:5173) in your browser. Alternatively, double-click `start_servers.bat` to start both services together.
+---
 
-## Gmail password recovery setup
+## 🌟 Key Features
 
-The recovery flow lets an account holder request an email code and set a new password in the website. Password resets do not require terminal commands.
+### 1. 🛡️ Administrator Panel
+Log in with `admin@port.com` / `Admin@12345678` to access:
+- **Date & Operations Overview:**
+  - Top bar displays the current day and date without a clock.
+  - Dashboard greeting and freight metrics summarize current operations.
+- **Quotation Status Verification:**
+  - Dedicated **"Verify"** button on each quote row.
+  - Download a quotation PDF after creating a new quotation, from the **Customer quotations** table, or from a customer's account row.
+  - Verification dialog with 1-click status updating:
+    - 🟢 **Approve**
+    - 🔵 **Verify**
+    - 🟡 **In Review**
+    - ⚪ **Pending**
+    - 🔴 **Reject**
+  - Instant synchronization with SQLite database and customer portal.
+- **Maritime Route Tracking & ETA Calculator:**
+  - Visual timeline covering booking confirmation, origin port departure, ocean corridor navigation, transshipments, and destination arrival.
+  - Interactive departure date simulator showing exact arrival day & date.
+- **Full User Account Management:**
+  - Admin view of all registered user accounts with full names, emails, roles, join dates, and total quotation count.
+  - **Filter Quotes by User:** 1-click to filter all platform quotations down to a specific customer.
+  - Download that customer's latest quotation as a PDF from the account row.
+  - **Account Provisioning:** Create new customer accounts with temporary passwords.
+  - **Account Deletion:** Safely remove customer accounts.
+- **Search & Filters:**
+  - Search quotations by Quote ID, customer name, email, cargo, or route.
+  - Filter by customer and filter by status.
 
-### Create the local environment file
+---
 
-1. In File Explorer, open the `backend` folder.
-2. Copy `.env.example` and rename the copy to `.env`.
-3. If Windows hides file extensions, make sure the filename is `.env`, not `.env.txt`.
-4. Open `.env` and replace the example values:
-
-   ```dotenv
-   GMAIL_USER=your-gmail-address@gmail.com
-   GMAIL_APP_PASSWORD=your-google-app-password
-   ```
-
-Use the Gmail address that will send recovery messages. `GMAIL_APP_PASSWORD` must be a Google App Password for that account, not its normal Gmail password. Google requires 2-Step Verification to create an App Password. Recipients can use any email provider.
-
-Keep `backend\.env` private. It is ignored by Git; never paste its contents into chat or commit it. The checked-in `.env.example` contains placeholders only.
-
-### Run a password reset
-
-1. Start AMFO and open the login page.
-2. Select **Forgot password** and enter the email address on the account.
-3. Enter the six-digit code sent to that email, choose a new password, and confirm it.
-4. Return to sign in with the new password.
-
-The code expires after five minutes. A new code can be requested once per minute, and three incorrect code attempts invalidate the code. Codes are kept in backend memory, so restarting the backend invalidates any outstanding code. The app returns a generic response for unknown addresses to avoid revealing which emails have accounts.
-
-The new password must be at least eight characters and no more than 72 UTF-8 bytes. Successful resets update the existing local account and, when Supabase is configured, its Supabase password. Existing users and quotation data are not recreated or removed.
-
-## Using the application
-
-### Customer portal
-
-Customers can register from the login page or sign in to:
-
-- Browse and search available maritime routes.
-- Review estimated transit days, distance, transshipments, and route pricing.
-- Submit and review quotation requests.
-- Download quotation PDFs.
-- View shipment milestones and estimated arrival information reported by AMFO.
-- Update their profile details.
-
-Shipment milestones are entered by an administrator; live carrier tracking is not connected.
+### 2. 👤 Customer Portal
+Log in with `admin@port1.com` / `User@12345678` to access:
+- **Customer Dashboard:**
+  - Summary of submitted quotations, requests awaiting review, approved requests, and available routes.
+- **Searchable Route Catalog:**
+  - Real-time search across global shipping lanes by port, city (Chennai, Rotterdam, Singapore, Shanghai), carrier, or route ID.
+  - Transit days, distance in nautical miles, transshipment counts, and indicative rate per 40ft container.
+  - 1-click **"Request this route"** button.
+- **Quotation Requests & Tracking:**
+  - Search customer quotation requests by Quote ID, cargo type, route, day, or date.
+  - Filter quotations by status.
+  - Download a quotation PDF after submitting a request or from any quotation in the request list.
+  - **Track Route & ETA:** See the shipment milestone last reported by AMFO, estimated transit duration, and arrival ETA. Shipment milestones are manually updated by an administrator; carrier tracking is not connected yet.
 
 ### Administrator portal
 
