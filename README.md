@@ -74,7 +74,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\AMFO\backend\start_ba
 The Uvicorn command used by the launcher is:
 
 ```powershell
-.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+.\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 
 ```
 
 To run that command directly, first open PowerShell in `D:\AMFO\backend` and make sure the required administrator and Supabase environment variables are already set. Otherwise, use `start_backend.ps1` above so it loads the saved settings.

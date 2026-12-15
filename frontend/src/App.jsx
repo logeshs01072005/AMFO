@@ -338,6 +338,7 @@ function quoteFromApi(quote) {
     sellingRate: quote.selling_price_per_container_usd,
     pricing: quote.pricing,
     margin: quote.margin,
+    weather: quote.weather,
     totalCost: quote.total_cost_usd,
     totalProfit: quote.total_profit_usd,
     totalQuotation,
@@ -407,12 +408,53 @@ function PricingBreakdown({ quote }) {
   )
 }
 
+function WeatherBreakdown({ quote }) {
+  const weather = quote?.weather
+  if (!weather) return null
+
+  if (weather.status !== 'success') {
+    return (
+      <details className="pricing-breakdown">
+        <summary>Weather assessment unavailable</summary>
+        <p>{weather.message || 'Weather data is unavailable for this route.'}</p>
+      </details>
+    )
+  }
+
+  const rows = [
+    ['Region', weather.region],
+    ['Condition', weather.weather_condition],
+    ['Wind speed', `${weather.wind_speed_knots.toFixed(1)} knots`],
+    ['Wave height', `${weather.wave_height_m.toFixed(1)} m`],
+    ['Visibility', `${weather.visibility_km.toFixed(1)} km`],
+    ['Storm probability', `${weather.storm_probability_percent.toFixed(1)}%`],
+    ['Weather risk', weather.weather_risk],
+    ['Risk points', String(weather.risk_points)],
+    ['Recommendation', weather.recommendation],
+  ]
+
+  return (
+    <details className="pricing-breakdown">
+      <summary>View weather assessment</summary>
+      <dl className="pricing-breakdown-list">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  )
+}
+
 function Icon({ name, size = 18 }) {
   const paths = {
     grid: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
     file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8',
     download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
     ship: 'M3 17h18l-2.2 4H5.2L3 17ZM5 17V9l7-5 7 5v8M9 10h.01M15 10h.01M2 21c1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0 1.4 1 2.8 1 4.2 0',
+    cloud: 'M17.5 19H9a7 7 0 1 1 6.7-9A5 5 0 1 1 17.5 19Z',
     users: 'M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 8v6M23 11h-6',
     settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.9.3l-.2.1h-3.2l-.1-.2a1.7 1.7 0 0 0-1.7-1l-.2.1-2.8-1.6.1-.2a1.7 1.7 0 0 0-.3-1.9l-.1-.2v-3.2l.2-.1a1.7 1.7 0 0 0 1-1.7l-.1-.2 1.6-2.8.2.1a1.7 1.7 0 0 0 1.9-.3l.2-.1h3.2l.1.2a1.7 1.7 0 0 0 1.7 1l.2-.1 2.8 1.6-.1.2a1.7 1.7 0 0 0 .3 1.9l.1.2v3.2z',
     search: 'm20 20-4.4-4.4M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z',
@@ -1214,6 +1256,7 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
         </div>
 
         <PricingBreakdown quote={quote} />
+        <WeatherBreakdown quote={quote} />
 
         <div className="verify-action-section">
           <span className="verify-action-title">Verify & Update Status:</span>
@@ -1766,6 +1809,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               <span>{activeRoute.pricing_status === 'success' ? 'Estimated selling price' : 'This route cannot be quoted yet'}</span>
             </div>
             <PricingBreakdown quote={activeRoute} />
+            <WeatherBreakdown quote={activeRoute} />
             <p className="customer-route-via"><b>Route type:</b> {activeRoute.route_type} • <b>Carrier:</b> {activeRoute.carrier || 'Not provided'} • <b>Via:</b> {activeRoute.via_ports.join(', ') || (activeRoute.transshipments === 0 ? 'Direct' : 'Not provided')}</p>
             <button
               className="customer-route-action"
@@ -1823,6 +1867,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                   <small className="eta-badge">ETA: {quote.etaFull} ({quote.transitDays} days)</small>
                   <small className="shipment-state-line">Shipment: {quote.shipmentStatus}{quote.shipmentUpdatedAt ? ` · Updated ${quote.shipmentUpdatedAt}` : ''}</small>
                   <PricingBreakdown quote={quote} />
+                  <WeatherBreakdown quote={quote} />
                 </span>
                 <strong className="customer-quote-amount">{quote.amount}</strong>
                 <span className={`status-pill status-${quote.status.toLowerCase().replace(/\s+/g, '-')}`}><i />{quote.status}</span>
@@ -1860,11 +1905,13 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [createdQuoteForPdf, setCreatedQuoteForPdf] = useState(null)
   const [routes, setRoutes] = useState([])
   const [pricingRecords, setPricingRecords] = useState([])
+  const [weatherRecords, setWeatherRecords] = useState([])
   const [customerCount, setCustomerCount] = useState(0)
   const [usersList, setUsersList] = useState([])
   const [userSearchQuery, setUserSearchQuery] = useState('')
   const [routeSearchQuery, setRouteSearchQuery] = useState('')
   const [pricingSearchQuery, setPricingSearchQuery] = useState('')
+  const [weatherSearchQuery, setWeatherSearchQuery] = useState('')
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All statuses')
   const [customerFilter, setCustomerFilter] = useState('All customers')
@@ -1890,6 +1937,11 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [isSavingPricing, setIsSavingPricing] = useState(false)
   const [pricingError, setPricingError] = useState('')
   const [pricingNotice, setPricingNotice] = useState('')
+  const [weatherForm, setWeatherForm] = useState(null)
+  const [editingWeatherId, setEditingWeatherId] = useState('')
+  const [isSavingWeather, setIsSavingWeather] = useState(false)
+  const [weatherError, setWeatherError] = useState('')
+  const [weatherNotice, setWeatherNotice] = useState('')
 
   const [currentDateTime] = useState(() => new Date())
   const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
@@ -1916,6 +1968,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       apiRequest('/api/admin/quotations'),
       apiRequest('/api/admin/users'),
       apiRequest('/api/admin/pricing'),
+      apiRequest('/api/admin/weather'),
     ])
     if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
     else setRouteError(results[0].reason.message)
@@ -1928,6 +1981,8 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     } else setQuoteError((current) => [current, results[2].reason.message].filter(Boolean).join(' '))
     if (results[3].status === 'fulfilled') setPricingRecords(results[3].value.pricing)
     else setPricingError(results[3].reason.message)
+    if (results[4].status === 'fulfilled') setWeatherRecords(results[4].value.weather)
+    else setWeatherError(results[4].reason.message)
     setIsRefreshing(false)
   }, [])
 
@@ -1938,6 +1993,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       apiRequest('/api/admin/quotations'),
       apiRequest('/api/admin/users'),
       apiRequest('/api/admin/pricing'),
+      apiRequest('/api/admin/weather'),
     ]).then((results) => {
       if (!active) return
       if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
@@ -1953,6 +2009,8 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       }
       if (results[3].status === 'fulfilled') setPricingRecords(results[3].value.pricing)
       else setPricingError(results[3].reason.message)
+      if (results[4].status === 'fulfilled') setWeatherRecords(results[4].value.weather)
+      else setWeatherError(results[4].reason.message)
     })
     return () => { active = false }
   }, [])
@@ -2004,6 +2062,22 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       ].some((value) => String(value ?? '').toLowerCase().includes(search))
     })
   }, [pricingRecords, routes, pricingSearchQuery])
+  const filteredWeatherRecords = useMemo(() => {
+    const search = weatherSearchQuery.trim().toLowerCase()
+    if (!search) return weatherRecords
+    return weatherRecords.filter((record) => {
+      const route = routes.find((item) => item.route_id === record.route_id)
+      return [
+        record.weather_id,
+        record.route_id,
+        record.region,
+        record.weather_condition,
+        record.weather_risk,
+        route?.origin,
+        route?.destination,
+      ].some((value) => String(value ?? '').toLowerCase().includes(search))
+    })
+  }, [weatherRecords, routes, weatherSearchQuery])
   const customerAccounts = useMemo(
     () => usersList.filter(isAccountActive),
     [usersList],
@@ -2027,6 +2101,10 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const routesWithoutPricing = useMemo(
     () => routes.filter((route) => !pricingRecords.some((record) => record.route_id === route.route_id)),
     [routes, pricingRecords],
+  )
+  const routesWithoutWeather = useMemo(
+    () => routes.filter((route) => !weatherRecords.some((record) => record.route_id === route.route_id)),
+    [routes, weatherRecords],
   )
   const directRouteCount = useMemo(
     () => routes.filter((route) => route.transshipments === 0).length,
@@ -2280,6 +2358,83 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     }
   }
 
+  function startWeatherEdit(record) {
+    setEditingWeatherId(record.weather_id)
+    setWeatherForm({
+      weather_id: record.weather_id,
+      route_id: record.route_id,
+      region: record.region,
+      wind_speed_knots: String(record.wind_speed_knots),
+      wave_height_m: String(record.wave_height_m),
+      visibility_km: String(record.visibility_km),
+      storm_probability: String(record.storm_probability),
+      weather_condition: record.weather_condition,
+    })
+    setWeatherError('')
+    setWeatherNotice('')
+  }
+
+  async function saveWeather(event) {
+    event.preventDefault()
+    if (!weatherForm) return
+    const isEditing = Boolean(editingWeatherId)
+    setIsSavingWeather(true)
+    setWeatherError('')
+    setWeatherNotice('')
+    const payload = {
+      route_id: weatherForm.route_id,
+      region: weatherForm.region,
+      wind_speed_knots: Number(weatherForm.wind_speed_knots),
+      wave_height_m: Number(weatherForm.wave_height_m),
+      visibility_km: Number(weatherForm.visibility_km),
+      storm_probability: Number(weatherForm.storm_probability),
+      weather_condition: weatherForm.weather_condition,
+    }
+    if (!isEditing) payload.weather_id = weatherForm.weather_id
+    try {
+      const result = await apiRequest(
+        isEditing
+          ? `/api/admin/weather/${encodeURIComponent(editingWeatherId)}`
+          : '/api/admin/weather',
+        {
+          method: isEditing ? 'PUT' : 'POST',
+          body: JSON.stringify(payload),
+        },
+      )
+      setWeatherRecords((current) => isEditing
+        ? current.map((record) => record.weather_id === editingWeatherId ? result.weather : record)
+        : [...current, result.weather])
+      setWeatherNotice(`Weather ${result.weather.weather_id} ${isEditing ? 'updated' : 'added'}.`)
+      setWeatherForm(null)
+      setEditingWeatherId('')
+      await refreshData()
+    } catch (error) {
+      setWeatherError(error.message)
+    } finally {
+      setIsSavingWeather(false)
+    }
+  }
+
+  async function removeWeather(record) {
+    const route = routes.find((item) => item.route_id === record.route_id)
+    const routeLabel = route ? `${route.origin} → ${route.destination}` : record.route_id
+    if (!window.confirm(`Delete weather record ${record.weather_id} for ${routeLabel}?`)) return
+    setWeatherError('')
+    setWeatherNotice('')
+    try {
+      await apiRequest(`/api/admin/weather/${encodeURIComponent(record.weather_id)}`, { method: 'DELETE' })
+      setWeatherRecords((current) => current.filter((item) => item.weather_id !== record.weather_id))
+      if (editingWeatherId === record.weather_id) {
+        setWeatherForm(null)
+        setEditingWeatherId('')
+      }
+      setWeatherNotice(`Weather ${record.weather_id} deleted.`)
+      await refreshData()
+    } catch (error) {
+      setWeatherError(error.message)
+    }
+  }
+
   async function handleDeleteUser(userId, userEmail) {
     if (!window.confirm(`Are you sure you want to delete user account "${userEmail}"? All associated quotations will be permanently removed.`)) {
       return
@@ -2307,6 +2462,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     { label: 'Customer Details', icon: 'users', count: customerCount },
     { label: 'Routes', icon: 'ship' },
     { label: 'Pricing Management', icon: 'settings' },
+    { label: 'Weather Management', icon: 'cloud' },
     { label: 'My profile', icon: 'settings' },
   ]
 
@@ -2807,6 +2963,123 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                   </tr>
                 })}
                 {!filteredPricingRecords.length && <tr><td className="empty-row" colSpan="8">{pricingError ? 'Pricing catalog could not be loaded.' : pricingRecords.length ? 'No pricing records match your search.' : 'No pricing records are currently available.'}</td></tr>}</tbody>
+              </table></div>
+          </article>}
+
+          {activeNav === 'Weather Management' && <article className="panel routes-panel admin-page-panel" id="weather-management">
+              <div className="panel-heading">
+                <div><h2>Weather management</h2><p>Add, update, and remove weather records. Changes are saved to weather.csv and used for live route assessments.</p></div>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  disabled={!routesWithoutWeather.length}
+                  onClick={() => {
+                    const usedIds = weatherRecords
+                      .map((record) => Number(record.weather_id.replace(/^\D+/, '')))
+                      .filter(Number.isFinite)
+                    const nextId = `W${String(Math.max(0, ...usedIds) + 1).padStart(3, '0')}`
+                    setEditingWeatherId('')
+                    setWeatherForm({
+                      weather_id: nextId,
+                      route_id: routesWithoutWeather[0]?.route_id || '',
+                      region: '',
+                      wind_speed_knots: '0',
+                      wave_height_m: '0',
+                      visibility_km: '10',
+                      storm_probability: '0',
+                      weather_condition: 'Good',
+                    })
+                    setWeatherError('')
+                    setWeatherNotice('')
+                  }}
+                ><Icon name="plus" size={15} /> Add weather</button>
+              </div>
+              {weatherNotice && <p className="account-notice route-notice" role="status">{weatherNotice}</p>}
+              {weatherError && <p className="route-error" role="alert">{weatherError}</p>}
+              {weatherForm && <form className="route-management-form" onSubmit={saveWeather}>
+                <div className="route-form-heading">
+                  <strong>{editingWeatherId ? `Edit weather ${editingWeatherId}` : 'Add weather record'}</strong>
+                  <button className="view-all" type="button" onClick={() => { setWeatherForm(null); setEditingWeatherId('') }}>Cancel</button>
+                </div>
+                <div className="route-form-grid">
+                  <label>Weather ID<input
+                    type="text"
+                    required
+                    pattern="[A-Za-z0-9_-]+"
+                    maxLength="20"
+                    value={weatherForm.weather_id}
+                    disabled={Boolean(editingWeatherId)}
+                    onChange={(event) => setWeatherForm((current) => ({ ...current, weather_id: event.target.value }))}
+                  /></label>
+                  <label>Route<select
+                    required
+                    value={weatherForm.route_id}
+                    disabled={Boolean(editingWeatherId)}
+                    onChange={(event) => setWeatherForm((current) => ({ ...current, route_id: event.target.value }))}
+                  >
+                    <option value="" disabled>Select a route</option>
+                    {(editingWeatherId ? routes : routesWithoutWeather).map((route) => (
+                      <option key={route.route_id} value={route.route_id}>{route.route_id} · {route.origin} → {route.destination}</option>
+                    ))}
+                  </select></label>
+                  <label>Region<input
+                    type="text"
+                    required
+                    maxLength="120"
+                    value={weatherForm.region}
+                    onChange={(event) => setWeatherForm((current) => ({ ...current, region: event.target.value }))}
+                  /></label>
+                  <label>Weather condition<select
+                    required
+                    value={weatherForm.weather_condition}
+                    onChange={(event) => setWeatherForm((current) => ({ ...current, weather_condition: event.target.value }))}
+                  >
+                    <option>Good</option>
+                    <option>Moderate</option>
+                    <option>Stormy</option>
+                  </select></label>
+                  {[
+                    ['wind_speed_knots', 'Wind speed (knots)', '0', '1000000'],
+                    ['wave_height_m', 'Wave height (m)', '0', '1000'],
+                    ['visibility_km', 'Visibility (km)', '0', '1000'],
+                    ['storm_probability', 'Storm probability (%)', '0', '100'],
+                  ].map(([field, label, min, max]) => <label key={field}>{label}<input
+                    type="number"
+                    min={min}
+                    max={max}
+                    step="0.1"
+                    required
+                    value={weatherForm[field]}
+                    onChange={(event) => setWeatherForm((current) => ({ ...current, [field]: event.target.value }))}
+                  /></label>)}
+                </div>
+                <button className="primary-button" type="submit" disabled={isSavingWeather}>{isSavingWeather ? 'Saving…' : editingWeatherId ? 'Save changes' : 'Add weather'}</button>
+              </form>}
+              <div className="route-catalog-heading">
+                <strong>Weather catalog</strong>
+                <div className="route-catalog-tools">
+                  <label className="search-field route-catalog-search"><Icon name="search" size={14} /><input type="search" placeholder="Search weather..." aria-label="Search weather by ID, route, region or risk" value={weatherSearchQuery} onChange={(event) => setWeatherSearchQuery(event.target.value)} /></label>
+                  <span>{filteredWeatherRecords.length} of {weatherRecords.length} records</span>
+                </div>
+              </div>
+              <div className="route-catalog-scroll"><table className="route-catalog-table">
+                <thead><tr><th>WEATHER ID</th><th>ROUTE</th><th>REGION</th><th>CONDITION</th><th>WIND</th><th>WAVE</th><th>VISIBILITY</th><th>STORM</th><th>RISK</th><th>ACTIONS</th></tr></thead>
+                <tbody>{filteredWeatherRecords.map((record) => {
+                  const route = routes.find((item) => item.route_id === record.route_id)
+                  return <tr key={record.weather_id}>
+                    <td><strong>{record.weather_id}</strong></td>
+                    <td>{record.route_id}<small>{route ? `${route.origin} → ${route.destination}` : 'Route unavailable'}</small></td>
+                    <td>{record.region}</td>
+                    <td>{record.weather_condition}</td>
+                    <td>{record.wind_speed_knots.toFixed(1)} kn</td>
+                    <td>{record.wave_height_m.toFixed(1)} m</td>
+                    <td>{record.visibility_km.toFixed(1)} km</td>
+                    <td>{record.storm_probability.toFixed(1)}%</td>
+                    <td><strong>{record.weather_risk}</strong><small>{record.risk_points} points</small></td>
+                    <td><div className="table-action-group"><button className="verify-action-pill" type="button" onClick={() => startWeatherEdit(record)}>Edit</button><button className="delete-user-btn" type="button" aria-label={`Delete weather ${record.weather_id}`} onClick={() => removeWeather(record)}><Icon name="trash" size={13} /></button></div></td>
+                  </tr>
+                })}
+                {!filteredWeatherRecords.length && <tr><td className="empty-row" colSpan="10">{weatherError ? 'Weather catalog could not be loaded.' : weatherRecords.length ? 'No weather records match your search.' : 'No weather records are currently available.'}</td></tr>}</tbody>
               </table></div>
           </article>}
 

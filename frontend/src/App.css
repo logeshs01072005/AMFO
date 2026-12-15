@@ -740,8 +740,13 @@
 
 .side-nav {
   display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 3px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(169, 198, 205, .25) transparent;
 }
 
 .nav-item {
@@ -787,6 +792,7 @@
 }
 
 .sidebar-bottom {
+  flex: 0 0 auto;
   margin-top: auto;
 }
 
@@ -2535,6 +2541,7 @@
   .side-nav {
     flex-direction: row;
     overflow-x: auto;
+    overflow-y: hidden;
     gap: 5px;
   }
 
@@ -4074,6 +4081,7 @@ select {
     align-items: center;
     gap: 4px;
     overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: none;
   }
 
@@ -4429,6 +4437,7 @@ h3 {
 }
 
 .route-catalog-scroll {
+  max-width: 100%;
   overflow-x: auto;
   padding: 0 22px 22px;
 }

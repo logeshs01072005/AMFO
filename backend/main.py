@@ -15,6 +15,7 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from app.agents.pricing_agent import PricingAgent
 from app.agents.route_agents import RouteAgent
+from app.agents.weather_agent import WeatherAgent
 from app.services.quotation_services import QuotationService
 from app.auth import (
     SESSION_SECRET,
@@ -51,6 +52,7 @@ from app.models import (
     AccountRequest,
     CreateRouteRequest,
     CreatePricingRequest,
+    CreateWeatherRequest,
     LoginRequest,
     PasswordResetOtpRequest,
     PasswordResetRequest,
@@ -63,6 +65,7 @@ from app.models import (
     RouteInput,
     UpdateQuoteStatusRequest,
     UpdateShipmentStatusRequest,
+    WeatherInput,
 )
 
 
@@ -122,6 +125,7 @@ app.add_middleware(
 
 route_agent = RouteAgent()
 pricing_agent = PricingAgent()
+weather_agent = WeatherAgent()
 quotation_service = QuotationService(route_agent, pricing_agent)
 
 
@@ -263,6 +267,7 @@ def _quote_response(
         "price_basis": route["price_basis"],
         "data_status": route["data_status"],
     }
+    response["weather"] = weather_agent.assess_weather(route["route_id"])
     response["pricing_status"] = pricing_result["status"]
     if pricing_result["status"] != "success":
         response["pricing_error"] = (
@@ -658,6 +663,7 @@ def list_routes(user: dict = Depends(get_current_user)):
                 "message",
                 "Pricing is unavailable for this route.",
             )
+        priced_route["weather"] = weather_agent.assess_weather(route["route_id"])
         if user["role"] != "admin":
             if pricing_result["status"] == "success":
                 priced_route["margin"] = dict(priced_route["margin"])
@@ -818,6 +824,73 @@ def admin_delete_pricing(
     return {"message": "Pricing record deleted successfully."}
 
 
+@app.get("/api/admin/weather")
+def admin_list_weather(_user: dict = Depends(get_current_admin)):
+    return {"weather": weather_agent.list_weather()}
+
+
+@app.post("/api/admin/weather", status_code=status.HTTP_201_CREATED)
+def admin_create_weather(
+    payload: CreateWeatherRequest,
+    _user: dict = Depends(get_current_admin),
+):
+    if route_agent.get_route(payload.route_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The selected route does not exist.",
+        )
+    try:
+        weather = weather_agent.add_weather(payload.model_dump())
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    return {"weather": weather}
+
+
+@app.put("/api/admin/weather/{weather_id}")
+def admin_update_weather(
+    weather_id: str,
+    payload: WeatherInput,
+    _user: dict = Depends(get_current_admin),
+):
+    if route_agent.get_route(payload.route_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The selected route does not exist.",
+        )
+    try:
+        weather = weather_agent.update_weather(
+            weather_id,
+            payload.model_dump(),
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    if weather is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Weather record not found.",
+        )
+    return {"weather": weather}
+
+
+@app.delete("/api/admin/weather/{weather_id}")
+def admin_delete_weather(
+    weather_id: str,
+    _user: dict = Depends(get_current_admin),
+):
+    if not weather_agent.delete_weather(weather_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Weather record not found.",
+        )
+    return {"message": "Weather record deleted successfully."}
+
+
 @app.post("/api/routes/analyze")
 def analyze_route(
     request: RouteRequest,
@@ -838,6 +911,9 @@ def analyze_route(
         containers=request.containers,
     )
     route_result["pricing_status"] = pricing_result["status"]
+    route_result["weather"] = weather_agent.assess_weather(
+        route_result["recommended_route"]
+    )
     if pricing_result["status"] == "success":
         route_result["pricing"] = pricing_result["pricing"]
         route_result["margin"] = dict(pricing_result["margin"])
@@ -1266,6 +1342,10 @@ def generate_quotation(
         containers=request.containers,
     )
     if user["role"] == "admin" or result["status"] != "success":
+        if result["status"] == "success":
+            result["weather"] = weather_agent.assess_weather(
+                result["route"]["recommended_route"]
+            )
         return result
 
     margin = dict(result["margin"])
@@ -1277,6 +1357,9 @@ def generate_quotation(
         "status": "success",
         "shipment": result["shipment"],
         "route": result["route"],
+        "weather": weather_agent.assess_weather(
+            result["route"]["recommended_route"]
+        ),
         "pricing": result["pricing"],
         "margin": margin,
         "quotation": quotation,
@@ -1287,3 +1370,8 @@ def generate_quotation(
         "alternatives": result["alternatives"],
         "message": result["message"],
     }
+
+
+@app.get("/api/weather/{route_id}")
+def assess_weather(route_id: str):
+    return weather_agent.assess_weather(route_id=route_id)

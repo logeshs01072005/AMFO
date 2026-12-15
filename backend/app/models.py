@@ -112,6 +112,28 @@ class CreatePricingRequest(PricingInput):
     )
 
 
+class WeatherInput(BaseModel):
+    route_id: str = Field(
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    region: str = Field(min_length=1, max_length=120)
+    wind_speed_knots: float = Field(ge=0, le=1_000_000)
+    wave_height_m: float = Field(ge=0, le=1_000)
+    visibility_km: float = Field(ge=0, le=1_000)
+    storm_probability: float = Field(ge=0, le=100)
+    weather_condition: str = Field(min_length=1, max_length=80)
+
+
+class CreateWeatherRequest(WeatherInput):
+    weather_id: str = Field(
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+
+
 class UpdateQuoteStatusRequest(BaseModel):
     status: str = Field(min_length=1, max_length=50)
 

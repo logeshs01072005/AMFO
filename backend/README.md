@@ -31,6 +31,10 @@ The API reads `app\agents\data\pricing.csv`. Administrators can add, edit, and d
 
 Administrators creating a quotation can select any active account, including their own admin account. The quotation is associated with that account and appears in that account's quotation list when they sign in.
 
+## Weather management
+
+The API reads `app\agents\data\weather.csv`. Administrators can add, edit, and search weather records from the **Weather Management** section. Each route can have at most one weather record. Updates are saved atomically and immediately recalculate the weather risk for route assessments and quotations. `GET /api/weather/{route_id}` remains available for direct weather checks and Swagger testing.
+
 ## Notifications and customer support
 
 The notification bell is available in both portals. Customer quotation requests notify administrators; quotation-status and shipment-status changes notify the affected customer. Route base-freight changes and pricing additions, edits, or removals notify customer accounts with the affected route and the updated price components, target margin, and estimated selling price when available. Notifications are stored per account in SQLite, polled by the portals, and can be marked read individually or all at once.

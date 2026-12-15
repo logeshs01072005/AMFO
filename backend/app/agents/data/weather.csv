@@ -1,0 +1,702 @@
+weather_id,route_id,region,wind_speed_knots,wave_height_m,visibility_km,storm_probability,weather_condition
+W001,R001,Indian Ocean,28,3.5,12,25,Moderate
+W002,R002,Indian Ocean,35,4.8,9,40,Stormy
+W003,R003,Indian Ocean,30,3.8,10,30,Moderate
+W004,R004,North Sea,32,4.2,8,35,Stormy
+W005,R005,Arabian Sea,22,2.5,15,15,Good
+W006,R006,Arabian Sea,29,3.6,11,25,Moderate
+W007,R007,Indian Ocean,20,2.0,16,10,Good
+W008,R008,Indian Ocean,27,3.2,13,20,Moderate
+W009,R009,Indian Ocean,18,1.8,18,8,Good
+W010,R010,North Sea,30,4.0,10,30,Moderate
+W011,R011,Mediterranean Sea,29,4.0,7,75,Stormy
+W012,R012,Atlantic Ocean,27,6.6,11,65,Stormy
+W013,R013,Pacific Ocean,46,4.2,13,27,Moderate
+W014,R014,South China Sea,19,1.9,16,10,Good
+W015,R015,North Sea,32,3.6,14,38,Moderate
+W016,R016,Arabian Sea,31,1.7,12,25,Moderate
+W017,R017,Indian Ocean,46,6.9,6,60,Stormy
+W018,R018,Indian Ocean,40,2.4,20,29,Moderate
+W019,R019,Bay of Bengal,38,2.1,4,5,Moderate
+W020,R020,Mediterranean Sea,15,6.9,14,35,Moderate
+W021,R021,Atlantic Ocean,44,3.5,7,8,Moderate
+W022,R022,Pacific Ocean,43,1.7,8,15,Moderate
+W023,R023,South China Sea,42,2.6,20,44,Moderate
+W024,R024,North Sea,24,3.1,18,40,Moderate
+W025,R025,Arabian Sea,25,6.8,11,66,Stormy
+W026,R026,Indian Ocean,23,3.4,19,9,Moderate
+W027,R027,Indian Ocean,27,5.7,12,13,Moderate
+W028,R028,Bay of Bengal,18,5.7,5,5,Moderate
+W029,R029,Mediterranean Sea,27,6.7,20,51,Moderate
+W030,R030,Atlantic Ocean,28,6.9,13,7,Moderate
+W031,R031,Pacific Ocean,37,4.2,6,53,Moderate
+W032,R032,South China Sea,21,2.9,5,27,Moderate
+W033,R033,North Sea,44,2.2,4,15,Moderate
+W034,R034,Arabian Sea,37,1.7,5,48,Moderate
+W035,R035,Indian Ocean,22,3.7,8,59,Stormy
+W036,R036,Indian Ocean,17,1.8,12,71,Stormy
+W037,R037,Bay of Bengal,16,6.3,11,68,Stormy
+W038,R038,Mediterranean Sea,29,6.2,16,51,Moderate
+W039,R039,Atlantic Ocean,37,6.5,20,43,Moderate
+W040,R040,Pacific Ocean,15,1.3,17,15,Good
+W041,R041,South China Sea,28,2.9,12,5,Moderate
+W042,R042,North Sea,30,5.3,11,39,Moderate
+W043,R043,Arabian Sea,35,6.3,19,15,Moderate
+W044,R044,Indian Ocean,19,1.7,5,68,Stormy
+W045,R045,Indian Ocean,21,4.3,6,74,Stormy
+W046,R046,Bay of Bengal,40,5.8,20,16,Stormy
+W047,R047,Mediterranean Sea,41,6.7,4,73,Stormy
+W048,R048,Atlantic Ocean,25,4.0,9,23,Moderate
+W049,R049,Pacific Ocean,25,6.8,18,9,Moderate
+W050,R050,South China Sea,32,3.7,18,47,Moderate
+W051,R051,North Sea,48,4.4,9,33,Moderate
+W052,R052,Arabian Sea,45,3.7,20,35,Moderate
+W053,R053,Indian Ocean,14,6.7,12,41,Moderate
+W054,R054,Indian Ocean,44,1.0,20,11,Moderate
+W055,R055,Bay of Bengal,30,5.0,11,62,Stormy
+W056,R056,Mediterranean Sea,21,5.3,6,71,Stormy
+W057,R057,Atlantic Ocean,48,5.3,5,50,Moderate
+W058,R058,Pacific Ocean,43,5.9,4,5,Stormy
+W059,R059,South China Sea,47,1.9,20,73,Stormy
+W060,R060,North Sea,27,6.1,19,60,Stormy
+W061,R061,Arabian Sea,36,6.4,14,35,Moderate
+W062,R062,Indian Ocean,44,2.9,7,58,Stormy
+W063,R063,Indian Ocean,43,5.8,6,13,Stormy
+W064,R064,Bay of Bengal,24,3.7,17,40,Moderate
+W065,R065,Mediterranean Sea,30,2.5,16,25,Moderate
+W066,R066,Atlantic Ocean,32,6.5,17,35,Moderate
+W067,R067,Pacific Ocean,19,1.9,11,15,Moderate
+W068,R068,South China Sea,45,5.7,9,56,Stormy
+W069,R069,North Sea,27,1.1,8,23,Moderate
+W070,R070,Arabian Sea,22,3.7,6,61,Stormy
+W071,R071,Indian Ocean,15,1.4,19,40,Moderate
+W072,R072,Indian Ocean,44,2.9,15,57,Stormy
+W073,R073,Bay of Bengal,12,6.8,7,45,Moderate
+W074,R074,Mediterranean Sea,31,2.6,5,50,Moderate
+W075,R075,Atlantic Ocean,29,4.8,10,60,Stormy
+W076,R076,Pacific Ocean,31,2.9,13,29,Moderate
+W077,R077,South China Sea,28,5.1,12,47,Moderate
+W078,R078,North Sea,45,2.1,5,71,Stormy
+W079,R079,Arabian Sea,26,4.6,7,17,Moderate
+W080,R080,Indian Ocean,21,6.8,13,71,Stormy
+W081,R081,Indian Ocean,17,5.9,16,37,Moderate
+W082,R082,Bay of Bengal,36,4.0,16,6,Moderate
+W083,R083,Mediterranean Sea,46,4.9,12,75,Stormy
+W084,R084,Atlantic Ocean,31,6.0,10,49,Moderate
+W085,R085,Pacific Ocean,30,3.2,5,17,Moderate
+W086,R086,South China Sea,32,6.4,5,19,Moderate
+W087,R087,North Sea,42,6.1,9,23,Stormy
+W088,R088,Arabian Sea,26,3.1,7,38,Moderate
+W089,R089,Indian Ocean,47,3.3,14,69,Stormy
+W090,R090,Indian Ocean,17,5.6,14,19,Moderate
+W091,R091,Bay of Bengal,32,3.8,15,59,Stormy
+W092,R092,Mediterranean Sea,20,3.3,8,28,Moderate
+W093,R093,Atlantic Ocean,20,3.1,16,10,Moderate
+W094,R094,Pacific Ocean,36,6.0,4,33,Moderate
+W095,R095,South China Sea,21,6.3,10,50,Moderate
+W096,R096,North Sea,16,6.3,19,34,Moderate
+W097,R097,Arabian Sea,43,1.1,19,12,Moderate
+W098,R098,Indian Ocean,30,5.5,4,8,Moderate
+W099,R099,Indian Ocean,33,6.5,19,52,Moderate
+W100,R100,Bay of Bengal,27,5.9,20,55,Stormy
+W101,R101,Mediterranean Sea,41,1.2,18,11,Moderate
+W102,R102,Atlantic Ocean,35,1.0,10,7,Moderate
+W103,R103,Pacific Ocean,17,2.3,8,24,Moderate
+W104,R104,South China Sea,34,1.6,10,19,Moderate
+W105,R105,North Sea,15,1.7,9,41,Moderate
+W106,R106,Arabian Sea,27,6.7,15,30,Moderate
+W107,R107,Indian Ocean,34,4.7,12,71,Stormy
+W108,R108,Indian Ocean,33,6.8,8,12,Moderate
+W109,R109,Bay of Bengal,25,2.0,16,52,Moderate
+W110,R110,Mediterranean Sea,15,1.1,12,64,Stormy
+W111,R111,Atlantic Ocean,19,4.5,19,23,Moderate
+W112,R112,Pacific Ocean,42,3.7,13,43,Moderate
+W113,R113,South China Sea,13,6.3,18,58,Stormy
+W114,R114,North Sea,28,1.4,20,59,Stormy
+W115,R115,Arabian Sea,43,4.0,19,60,Stormy
+W116,R116,Indian Ocean,36,6.2,17,5,Moderate
+W117,R117,Indian Ocean,37,3.5,17,38,Moderate
+W118,R118,Bay of Bengal,47,4.6,8,17,Moderate
+W119,R119,Mediterranean Sea,42,1.2,10,42,Moderate
+W120,R120,Atlantic Ocean,36,2.6,9,44,Moderate
+W121,R121,Pacific Ocean,29,5.5,12,46,Moderate
+W122,R122,South China Sea,48,3.6,12,33,Moderate
+W123,R123,North Sea,37,4.8,8,12,Moderate
+W124,R124,Arabian Sea,45,1.6,11,34,Moderate
+W125,R125,Indian Ocean,41,4.5,20,21,Moderate
+W126,R126,Indian Ocean,23,6.7,15,43,Moderate
+W127,R127,Bay of Bengal,38,1.4,11,47,Moderate
+W128,R128,Mediterranean Sea,44,1.7,6,17,Moderate
+W129,R129,Atlantic Ocean,16,2.0,6,40,Moderate
+W130,R130,Pacific Ocean,37,5.9,12,61,Stormy
+W131,R131,South China Sea,48,1.5,18,6,Moderate
+W132,R132,North Sea,31,3.8,9,20,Moderate
+W133,R133,Arabian Sea,33,2.8,13,31,Moderate
+W134,R134,Indian Ocean,35,4.5,12,40,Moderate
+W135,R135,Indian Ocean,39,2.5,4,65,Stormy
+W136,R136,Bay of Bengal,33,5.5,14,68,Stormy
+W137,R137,Mediterranean Sea,33,3.0,5,29,Moderate
+W138,R138,Atlantic Ocean,29,4.2,11,45,Moderate
+W139,R139,Pacific Ocean,21,4.3,18,9,Moderate
+W140,R140,South China Sea,42,5.0,4,7,Moderate
+W141,R141,North Sea,27,1.4,9,40,Moderate
+W142,R142,Arabian Sea,42,6.1,8,38,Stormy
+W143,R143,Indian Ocean,30,3.7,8,73,Stormy
+W144,R144,Indian Ocean,22,1.0,4,54,Moderate
+W145,R145,Bay of Bengal,29,2.8,11,39,Moderate
+W146,R146,Mediterranean Sea,25,2.2,4,34,Moderate
+W147,R147,Atlantic Ocean,35,5.5,14,48,Moderate
+W148,R148,Pacific Ocean,30,6.3,11,15,Moderate
+W149,R149,South China Sea,40,4.9,19,75,Stormy
+W150,R150,North Sea,31,1.6,5,34,Moderate
+W151,R151,Arabian Sea,37,4.3,12,43,Moderate
+W152,R152,Indian Ocean,47,3.5,8,59,Stormy
+W153,R153,Indian Ocean,33,3.3,7,33,Moderate
+W154,R154,Bay of Bengal,27,6.4,7,74,Stormy
+W155,R155,Mediterranean Sea,31,6.0,13,62,Stormy
+W156,R156,Atlantic Ocean,37,4.2,4,16,Moderate
+W157,R157,Pacific Ocean,38,6.6,8,52,Moderate
+W158,R158,South China Sea,28,6.6,17,51,Moderate
+W159,R159,North Sea,17,1.5,6,19,Moderate
+W160,R160,Arabian Sea,47,4.9,10,23,Moderate
+W161,R161,Indian Ocean,23,4.6,8,32,Moderate
+W162,R162,Indian Ocean,35,5.4,13,70,Stormy
+W163,R163,Bay of Bengal,24,3.1,13,62,Stormy
+W164,R164,Mediterranean Sea,16,3.6,10,68,Stormy
+W165,R165,Atlantic Ocean,40,6.4,18,48,Stormy
+W166,R166,Pacific Ocean,26,4.9,6,28,Moderate
+W167,R167,South China Sea,26,5.8,10,16,Moderate
+W168,R168,North Sea,29,6.6,16,60,Stormy
+W169,R169,Arabian Sea,44,4.7,5,75,Stormy
+W170,R170,Indian Ocean,40,4.3,6,71,Stormy
+W171,R171,Indian Ocean,18,7.0,9,60,Stormy
+W172,R172,Bay of Bengal,38,3.8,16,10,Moderate
+W173,R173,Mediterranean Sea,27,2.5,13,39,Moderate
+W174,R174,Atlantic Ocean,12,4.2,14,38,Moderate
+W175,R175,Pacific Ocean,39,3.0,7,9,Moderate
+W176,R176,South China Sea,13,3.1,5,62,Stormy
+W177,R177,North Sea,45,3.9,20,40,Moderate
+W178,R178,Arabian Sea,45,5.3,15,33,Moderate
+W179,R179,Indian Ocean,29,1.5,18,58,Stormy
+W180,R180,Indian Ocean,48,3.3,7,69,Stormy
+W181,R181,Bay of Bengal,35,5.5,19,32,Moderate
+W182,R182,Mediterranean Sea,27,4.1,10,17,Moderate
+W183,R183,Atlantic Ocean,16,5.7,17,40,Moderate
+W184,R184,Pacific Ocean,38,2.3,20,24,Moderate
+W185,R185,South China Sea,29,5.1,7,24,Moderate
+W186,R186,North Sea,12,6.4,7,6,Moderate
+W187,R187,Arabian Sea,37,2.5,13,70,Stormy
+W188,R188,Indian Ocean,23,4.3,9,69,Stormy
+W189,R189,Indian Ocean,12,7.0,14,17,Moderate
+W190,R190,Bay of Bengal,19,4.2,5,68,Stormy
+W191,R191,Mediterranean Sea,37,2.5,9,27,Moderate
+W192,R192,Atlantic Ocean,28,3.1,19,53,Moderate
+W193,R193,Pacific Ocean,33,6.2,20,12,Moderate
+W194,R194,South China Sea,28,3.4,12,15,Moderate
+W195,R195,North Sea,36,2.4,13,69,Stormy
+W196,R196,Arabian Sea,39,3.8,10,6,Moderate
+W197,R197,Indian Ocean,40,4.4,10,31,Moderate
+W198,R198,Indian Ocean,27,1.7,18,32,Moderate
+W199,R199,Bay of Bengal,31,3.6,4,70,Stormy
+W200,R200,Mediterranean Sea,30,4.5,17,73,Stormy
+W201,R201,Atlantic Ocean,26,1.9,20,9,Moderate
+W202,R202,Pacific Ocean,16,2.9,12,24,Moderate
+W203,R203,South China Sea,45,2.5,5,63,Stormy
+W204,R204,North Sea,25,6.5,10,30,Moderate
+W205,R205,Arabian Sea,23,1.2,9,27,Moderate
+W206,R206,Indian Ocean,46,6.5,4,41,Stormy
+W207,R207,Indian Ocean,21,6.8,17,70,Stormy
+W208,R208,Bay of Bengal,38,1.3,10,46,Moderate
+W209,R209,Mediterranean Sea,32,6.0,15,30,Moderate
+W210,R210,Atlantic Ocean,15,4.0,10,66,Stormy
+W211,R211,Pacific Ocean,32,3.0,18,30,Moderate
+W212,R212,South China Sea,25,4.5,13,61,Stormy
+W213,R213,North Sea,37,1.2,11,31,Moderate
+W214,R214,Arabian Sea,23,1.7,17,8,Good
+W215,R215,Indian Ocean,14,6.5,15,18,Moderate
+W216,R216,Indian Ocean,34,6.9,18,57,Stormy
+W217,R217,Bay of Bengal,41,3.5,9,65,Stormy
+W218,R218,Mediterranean Sea,39,5.7,20,12,Moderate
+W219,R219,Atlantic Ocean,36,4.8,16,40,Moderate
+W220,R220,Pacific Ocean,32,5.4,17,42,Moderate
+W221,R221,South China Sea,23,5.3,5,40,Moderate
+W222,R222,North Sea,22,7.0,19,27,Moderate
+W223,R223,Arabian Sea,19,2.4,15,48,Moderate
+W224,R224,Indian Ocean,19,6.1,19,20,Moderate
+W225,R225,Indian Ocean,30,1.5,15,71,Stormy
+W226,R226,Bay of Bengal,13,3.1,11,22,Moderate
+W227,R227,Mediterranean Sea,14,2.0,20,5,Good
+W228,R228,Atlantic Ocean,20,2.5,14,9,Good
+W229,R229,Pacific Ocean,17,2.9,7,65,Stormy
+W230,R230,South China Sea,16,3.6,5,41,Moderate
+W231,R231,North Sea,30,4.1,9,29,Moderate
+W232,R232,Arabian Sea,44,6.8,20,21,Stormy
+W233,R233,Indian Ocean,40,4.6,12,31,Moderate
+W234,R234,Indian Ocean,17,4.5,14,30,Moderate
+W235,R235,Bay of Bengal,18,2.6,12,42,Moderate
+W236,R236,Mediterranean Sea,33,4.9,11,10,Moderate
+W237,R237,Atlantic Ocean,35,5.7,11,42,Moderate
+W238,R238,Pacific Ocean,25,4.5,13,9,Moderate
+W239,R239,South China Sea,37,6.0,9,45,Moderate
+W240,R240,North Sea,29,4.0,8,17,Moderate
+W241,R241,Arabian Sea,29,4.2,18,18,Moderate
+W242,R242,Indian Ocean,21,1.4,6,19,Moderate
+W243,R243,Indian Ocean,20,1.3,13,22,Moderate
+W244,R244,Bay of Bengal,47,1.0,11,55,Stormy
+W245,R245,Mediterranean Sea,35,7.0,19,54,Moderate
+W246,R246,Atlantic Ocean,42,5.8,4,15,Stormy
+W247,R247,Pacific Ocean,44,1.7,10,18,Moderate
+W248,R248,South China Sea,29,4.1,5,16,Moderate
+W249,R249,North Sea,20,3.0,7,62,Stormy
+W250,R250,Arabian Sea,41,1.9,20,54,Moderate
+W251,R251,Indian Ocean,31,2.2,12,21,Moderate
+W252,R252,Indian Ocean,15,2.2,7,54,Moderate
+W253,R253,Bay of Bengal,16,3.0,5,26,Moderate
+W254,R254,Mediterranean Sea,42,5.6,4,16,Stormy
+W255,R255,Atlantic Ocean,39,6.6,14,75,Stormy
+W256,R256,Pacific Ocean,40,4.8,19,59,Stormy
+W257,R257,South China Sea,12,1.7,17,8,Good
+W258,R258,North Sea,38,1.7,19,75,Stormy
+W259,R259,Arabian Sea,29,1.8,7,35,Moderate
+W260,R260,Indian Ocean,39,5.2,11,58,Stormy
+W261,R261,Indian Ocean,26,4.3,15,17,Moderate
+W262,R262,Bay of Bengal,47,6.6,11,70,Stormy
+W263,R263,Mediterranean Sea,35,2.2,14,15,Moderate
+W264,R264,Atlantic Ocean,13,5.6,12,5,Moderate
+W265,R265,Pacific Ocean,46,4.3,20,32,Moderate
+W266,R266,South China Sea,19,6.7,7,60,Stormy
+W267,R267,North Sea,48,4.8,4,10,Moderate
+W268,R268,Arabian Sea,15,6.3,10,50,Moderate
+W269,R269,Indian Ocean,16,6.7,5,10,Moderate
+W270,R270,Indian Ocean,19,5.2,8,21,Moderate
+W271,R271,Bay of Bengal,41,6.1,4,37,Stormy
+W272,R272,Mediterranean Sea,35,6.3,14,18,Moderate
+W273,R273,Atlantic Ocean,24,5.7,7,12,Moderate
+W274,R274,Pacific Ocean,19,4.7,5,5,Moderate
+W275,R275,South China Sea,47,4.4,20,71,Stormy
+W276,R276,North Sea,39,4.9,9,70,Stormy
+W277,R277,Arabian Sea,42,3.6,15,26,Moderate
+W278,R278,Indian Ocean,16,1.7,20,45,Moderate
+W279,R279,Indian Ocean,39,6.0,7,14,Moderate
+W280,R280,Bay of Bengal,26,2.2,10,22,Moderate
+W281,R281,Mediterranean Sea,20,4.5,16,49,Moderate
+W282,R282,Atlantic Ocean,41,2.7,18,66,Stormy
+W283,R283,Pacific Ocean,12,4.3,4,74,Stormy
+W284,R284,South China Sea,14,6.2,13,40,Moderate
+W285,R285,North Sea,27,2.5,16,11,Moderate
+W286,R286,Arabian Sea,22,3.8,13,42,Moderate
+W287,R287,Indian Ocean,14,6.0,15,32,Moderate
+W288,R288,Indian Ocean,38,3.4,8,49,Moderate
+W289,R289,Bay of Bengal,42,4.7,15,29,Moderate
+W290,R290,Mediterranean Sea,24,6.1,19,61,Stormy
+W291,R291,Atlantic Ocean,26,4.6,18,56,Stormy
+W292,R292,Pacific Ocean,17,5.1,15,23,Moderate
+W293,R293,South China Sea,13,1.3,11,21,Moderate
+W294,R294,North Sea,42,6.3,13,64,Stormy
+W295,R295,Arabian Sea,22,4.4,14,61,Stormy
+W296,R296,Indian Ocean,36,3.0,9,53,Moderate
+W297,R297,Indian Ocean,29,3.4,17,30,Moderate
+W298,R298,Bay of Bengal,31,6.7,8,9,Moderate
+W299,R299,Mediterranean Sea,43,2.9,11,44,Moderate
+W300,R300,Atlantic Ocean,36,2.3,10,60,Stormy
+W301,R301,Pacific Ocean,35,1.9,15,43,Moderate
+W302,R302,South China Sea,29,6.6,4,65,Stormy
+W303,R303,North Sea,40,2.8,15,47,Moderate
+W304,R304,Arabian Sea,34,2.4,12,74,Stormy
+W305,R305,Indian Ocean,39,6.3,20,36,Moderate
+W306,R306,Indian Ocean,25,3.9,16,10,Moderate
+W307,R307,Bay of Bengal,26,3.1,10,16,Moderate
+W308,R308,Mediterranean Sea,23,4.3,9,74,Stormy
+W309,R309,Atlantic Ocean,22,4.4,14,38,Moderate
+W310,R310,Pacific Ocean,36,5.4,14,31,Moderate
+W311,R311,South China Sea,43,5.0,5,8,Moderate
+W312,R312,North Sea,24,6.9,17,57,Stormy
+W313,R313,Arabian Sea,45,1.2,10,31,Moderate
+W314,R314,Indian Ocean,27,1.8,11,43,Moderate
+W315,R315,Indian Ocean,12,5.4,7,7,Moderate
+W316,R316,Bay of Bengal,47,2.5,14,6,Moderate
+W317,R317,Mediterranean Sea,24,5.2,7,19,Moderate
+W318,R318,Atlantic Ocean,27,3.5,17,35,Moderate
+W319,R319,Pacific Ocean,27,4.2,16,18,Moderate
+W320,R320,South China Sea,20,3.3,20,65,Stormy
+W321,R321,North Sea,22,1.3,17,53,Moderate
+W322,R322,Arabian Sea,43,1.9,14,6,Moderate
+W323,R323,Indian Ocean,42,1.6,11,57,Stormy
+W324,R324,Indian Ocean,23,1.1,18,44,Moderate
+W325,R325,Bay of Bengal,45,1.5,12,44,Moderate
+W326,R326,Mediterranean Sea,43,2.5,17,56,Stormy
+W327,R327,Atlantic Ocean,14,4.9,13,35,Moderate
+W328,R328,Pacific Ocean,48,5.4,10,50,Moderate
+W329,R329,South China Sea,44,1.3,17,42,Moderate
+W330,R330,North Sea,46,2.5,18,22,Moderate
+W331,R331,Arabian Sea,45,2.5,14,32,Moderate
+W332,R332,Indian Ocean,38,4.6,11,58,Stormy
+W333,R333,Indian Ocean,38,5.3,6,25,Moderate
+W334,R334,Bay of Bengal,45,1.7,13,35,Moderate
+W335,R335,Mediterranean Sea,21,6.2,13,19,Moderate
+W336,R336,Atlantic Ocean,33,1.3,8,24,Moderate
+W337,R337,Pacific Ocean,34,4.9,14,42,Moderate
+W338,R338,South China Sea,14,5.9,14,41,Moderate
+W339,R339,North Sea,26,1.2,12,28,Moderate
+W340,R340,Arabian Sea,16,6.7,19,39,Moderate
+W341,R341,Indian Ocean,48,2.0,12,65,Stormy
+W342,R342,Indian Ocean,34,4.2,16,5,Moderate
+W343,R343,Bay of Bengal,24,4.7,15,66,Stormy
+W344,R344,Mediterranean Sea,20,3.9,12,34,Moderate
+W345,R345,Atlantic Ocean,47,1.6,9,8,Moderate
+W346,R346,Pacific Ocean,39,3.3,19,20,Moderate
+W347,R347,South China Sea,28,1.8,13,47,Moderate
+W348,R348,North Sea,37,6.8,12,9,Moderate
+W349,R349,Arabian Sea,41,3.7,13,69,Stormy
+W350,R350,Indian Ocean,22,1.3,13,58,Stormy
+W351,R351,Indian Ocean,36,5.3,6,56,Stormy
+W352,R352,Bay of Bengal,44,6.1,20,22,Stormy
+W353,R353,Mediterranean Sea,27,6.7,5,15,Moderate
+W354,R354,Atlantic Ocean,35,1.9,7,60,Stormy
+W355,R355,Pacific Ocean,46,1.5,6,62,Stormy
+W356,R356,South China Sea,41,2.6,12,5,Moderate
+W357,R357,North Sea,36,3.3,14,30,Moderate
+W358,R358,Arabian Sea,26,2.3,5,42,Moderate
+W359,R359,Indian Ocean,27,4.9,19,57,Stormy
+W360,R360,Indian Ocean,38,3.7,9,66,Stormy
+W361,R361,Bay of Bengal,38,1.9,18,73,Stormy
+W362,R362,Mediterranean Sea,15,1.6,12,37,Moderate
+W363,R363,Atlantic Ocean,31,5.8,12,69,Stormy
+W364,R364,Pacific Ocean,19,1.9,6,27,Moderate
+W365,R365,South China Sea,34,5.3,4,53,Moderate
+W366,R366,North Sea,17,4.4,11,72,Stormy
+W367,R367,Arabian Sea,41,2.2,9,17,Moderate
+W368,R368,Indian Ocean,32,6.7,16,8,Moderate
+W369,R369,Indian Ocean,22,2.3,18,13,Good
+W370,R370,Bay of Bengal,32,2.4,5,33,Moderate
+W371,R371,Mediterranean Sea,25,1.4,4,39,Moderate
+W372,R372,Atlantic Ocean,43,6.7,5,73,Stormy
+W373,R373,Pacific Ocean,31,6.3,14,14,Moderate
+W374,R374,South China Sea,36,6.5,9,61,Stormy
+W375,R375,North Sea,47,4.0,14,21,Moderate
+W376,R376,Arabian Sea,14,2.2,11,60,Stormy
+W377,R377,Indian Ocean,14,6.8,11,52,Moderate
+W378,R378,Indian Ocean,48,1.1,19,56,Stormy
+W379,R379,Bay of Bengal,48,3.6,6,55,Stormy
+W380,R380,Mediterranean Sea,38,4.3,16,32,Moderate
+W381,R381,Atlantic Ocean,47,1.7,20,59,Stormy
+W382,R382,Pacific Ocean,24,4.2,15,17,Moderate
+W383,R383,South China Sea,23,5.1,13,24,Moderate
+W384,R384,North Sea,44,5.9,4,13,Stormy
+W385,R385,Arabian Sea,36,1.9,16,68,Stormy
+W386,R386,Indian Ocean,24,3.8,15,48,Moderate
+W387,R387,Indian Ocean,19,1.6,18,67,Stormy
+W388,R388,Bay of Bengal,36,2.6,5,45,Moderate
+W389,R389,Mediterranean Sea,21,6.7,19,20,Moderate
+W390,R390,Atlantic Ocean,25,2.5,7,41,Moderate
+W391,R391,Pacific Ocean,42,4.0,15,12,Moderate
+W392,R392,South China Sea,44,6.6,16,64,Stormy
+W393,R393,North Sea,40,1.8,14,7,Moderate
+W394,R394,Arabian Sea,45,6.2,11,48,Stormy
+W395,R395,Indian Ocean,47,5.5,6,46,Stormy
+W396,R396,Indian Ocean,36,2.6,20,67,Stormy
+W397,R397,Bay of Bengal,23,6.3,11,72,Stormy
+W398,R398,Mediterranean Sea,29,4.8,20,34,Moderate
+W399,R399,Atlantic Ocean,21,1.2,8,73,Stormy
+W400,R400,Pacific Ocean,27,5.5,20,25,Moderate
+W401,R401,South China Sea,32,1.8,6,46,Moderate
+W402,R402,North Sea,28,3.5,12,25,Moderate
+W403,R403,Arabian Sea,35,4.8,9,40,Moderate
+W404,R404,Indian Ocean,30,3.8,10,30,Moderate
+W405,R405,Indian Ocean,32,4.2,8,35,Moderate
+W406,R406,Bay of Bengal,22,2.5,15,15,Good
+W407,R407,Mediterranean Sea,29,3.6,11,25,Moderate
+W408,R408,Atlantic Ocean,20,2.0,16,10,Good
+W409,R409,Pacific Ocean,27,3.2,13,20,Moderate
+W410,R410,South China Sea,18,1.8,18,8,Good
+W411,R411,North Sea,30,4.0,10,30,Moderate
+W412,R412,Arabian Sea,43,5.8,7,65,Stormy
+W413,R413,Indian Ocean,16,2.9,12,24,Moderate
+W414,R414,Indian Ocean,45,2.5,5,63,Stormy
+W415,R415,Bay of Bengal,25,6.5,10,30,Moderate
+W416,R416,Mediterranean Sea,23,1.2,9,27,Moderate
+W417,R417,Atlantic Ocean,46,6.5,4,41,Stormy
+W418,R418,Pacific Ocean,21,6.8,17,70,Stormy
+W419,R419,South China Sea,38,1.3,10,46,Moderate
+W420,R420,North Sea,32,6.0,15,30,Moderate
+W421,R421,Arabian Sea,15,4.0,10,66,Stormy
+W422,R422,Indian Ocean,32,3.0,18,30,Moderate
+W423,R423,Indian Ocean,25,4.5,13,61,Stormy
+W424,R424,Bay of Bengal,37,1.2,11,31,Moderate
+W425,R425,Mediterranean Sea,23,1.7,17,8,Good
+W426,R426,Atlantic Ocean,14,6.5,15,18,Moderate
+W427,R427,Pacific Ocean,34,6.9,18,57,Stormy
+W428,R428,South China Sea,41,3.5,9,65,Stormy
+W429,R429,North Sea,39,5.7,20,12,Moderate
+W430,R430,Arabian Sea,36,4.8,16,40,Moderate
+W431,R431,Indian Ocean,32,5.4,17,42,Moderate
+W432,R432,Indian Ocean,23,5.3,5,40,Moderate
+W433,R433,Bay of Bengal,22,7.0,19,27,Moderate
+W434,R434,Mediterranean Sea,19,2.4,15,48,Moderate
+W435,R435,Atlantic Ocean,19,6.1,19,20,Moderate
+W436,R436,Pacific Ocean,30,1.5,15,71,Stormy
+W437,R437,South China Sea,13,3.1,11,22,Moderate
+W438,R438,North Sea,14,2.0,20,5,Good
+W439,R439,Arabian Sea,20,2.5,14,9,Good
+W440,R440,Indian Ocean,17,2.9,7,65,Stormy
+W441,R441,Indian Ocean,16,3.6,5,41,Moderate
+W442,R442,Bay of Bengal,30,4.1,9,29,Moderate
+W443,R443,Mediterranean Sea,44,6.8,20,21,Stormy
+W444,R444,Atlantic Ocean,40,4.6,12,31,Moderate
+W445,R445,Pacific Ocean,17,4.5,14,30,Moderate
+W446,R446,South China Sea,18,2.6,12,42,Moderate
+W447,R447,North Sea,33,4.9,11,10,Moderate
+W448,R448,Arabian Sea,35,5.7,11,42,Moderate
+W449,R449,Indian Ocean,25,4.5,13,9,Moderate
+W450,R450,Indian Ocean,37,6.0,9,45,Moderate
+W451,R451,Bay of Bengal,29,4.0,8,17,Moderate
+W452,R452,Mediterranean Sea,29,4.2,18,18,Moderate
+W453,R453,Atlantic Ocean,21,1.4,6,19,Moderate
+W454,R454,Pacific Ocean,20,1.3,13,22,Moderate
+W455,R455,South China Sea,47,1.0,11,55,Stormy
+W456,R456,North Sea,35,7.0,19,54,Moderate
+W457,R457,Arabian Sea,42,5.8,4,15,Stormy
+W458,R458,Indian Ocean,44,1.7,10,18,Moderate
+W459,R459,Indian Ocean,29,4.1,5,16,Moderate
+W460,R460,Bay of Bengal,20,3.0,7,62,Stormy
+W461,R461,Mediterranean Sea,41,1.9,20,54,Moderate
+W462,R462,Atlantic Ocean,31,2.2,12,21,Moderate
+W463,R463,Pacific Ocean,15,2.2,7,54,Moderate
+W464,R464,South China Sea,16,3.0,5,26,Moderate
+W465,R465,North Sea,42,5.6,4,16,Stormy
+W466,R466,Arabian Sea,39,6.6,14,75,Stormy
+W467,R467,Indian Ocean,40,4.8,19,59,Stormy
+W468,R468,Indian Ocean,12,1.7,17,8,Good
+W469,R469,Bay of Bengal,38,1.7,19,75,Stormy
+W470,R470,Mediterranean Sea,29,1.8,7,35,Moderate
+W471,R471,Atlantic Ocean,39,5.2,11,58,Stormy
+W472,R472,Pacific Ocean,26,4.3,15,17,Moderate
+W473,R473,South China Sea,47,6.6,11,70,Stormy
+W474,R474,North Sea,35,2.2,14,15,Moderate
+W475,R475,Arabian Sea,13,5.6,12,5,Moderate
+W476,R476,Indian Ocean,46,4.3,20,32,Moderate
+W477,R477,Indian Ocean,19,6.7,7,60,Stormy
+W478,R478,Bay of Bengal,48,4.8,4,10,Moderate
+W479,R479,Mediterranean Sea,15,6.3,10,50,Moderate
+W480,R480,Atlantic Ocean,16,6.7,5,10,Moderate
+W481,R481,Pacific Ocean,19,5.2,8,21,Moderate
+W482,R482,South China Sea,41,6.1,4,37,Stormy
+W483,R483,North Sea,35,6.3,14,18,Moderate
+W484,R484,Arabian Sea,24,5.7,7,12,Moderate
+W485,R485,Indian Ocean,19,4.7,5,5,Moderate
+W486,R486,Indian Ocean,47,4.4,20,71,Stormy
+W487,R487,Bay of Bengal,39,4.9,9,70,Stormy
+W488,R488,Mediterranean Sea,42,3.6,15,26,Moderate
+W489,R489,Atlantic Ocean,16,1.7,20,45,Moderate
+W490,R490,Pacific Ocean,39,6.0,7,14,Moderate
+W491,R491,South China Sea,26,2.2,10,22,Moderate
+W492,R492,North Sea,20,4.5,16,49,Moderate
+W493,R493,Arabian Sea,41,2.7,18,66,Stormy
+W494,R494,Indian Ocean,12,4.3,4,74,Stormy
+W495,R495,Indian Ocean,14,6.2,13,40,Moderate
+W496,R496,Bay of Bengal,27,2.5,16,11,Moderate
+W497,R497,Mediterranean Sea,22,3.8,13,42,Moderate
+W498,R498,Atlantic Ocean,14,6.0,15,32,Moderate
+W499,R499,Pacific Ocean,38,3.4,8,49,Moderate
+W500,R500,South China Sea,42,4.7,15,29,Moderate
+W501,R501,North Sea,24,6.1,19,61,Stormy
+W502,R502,Atlantic Ocean,26,4.6,18,56,Stormy
+W503,R503,Pacific Ocean,17,5.1,15,23,Moderate
+W504,R504,South China Sea,13,1.3,11,21,Moderate
+W505,R505,North Sea,42,6.3,13,64,Stormy
+W506,R506,Arabian Sea,22,4.4,14,61,Stormy
+W507,R507,Indian Ocean,36,3.0,9,53,Moderate
+W508,R508,Indian Ocean,29,3.4,17,30,Moderate
+W509,R509,Bay of Bengal,31,6.7,8,9,Moderate
+W510,R510,Mediterranean Sea,43,2.9,11,44,Moderate
+W511,R511,Atlantic Ocean,36,2.3,10,60,Stormy
+W512,R512,Pacific Ocean,35,1.9,15,43,Moderate
+W513,R513,South China Sea,29,6.6,4,65,Stormy
+W514,R514,North Sea,40,2.8,15,47,Moderate
+W515,R515,Arabian Sea,34,2.4,12,74,Stormy
+W516,R516,Indian Ocean,39,6.3,20,36,Moderate
+W517,R517,Indian Ocean,25,3.9,16,10,Moderate
+W518,R518,Bay of Bengal,26,3.1,10,16,Moderate
+W519,R519,Mediterranean Sea,23,4.3,9,74,Stormy
+W520,R520,Atlantic Ocean,22,4.4,14,38,Moderate
+W521,R521,Pacific Ocean,36,5.4,14,31,Moderate
+W522,R522,South China Sea,43,5.0,5,8,Moderate
+W523,R523,North Sea,24,6.9,17,57,Stormy
+W524,R524,Arabian Sea,45,1.2,10,31,Moderate
+W525,R525,Indian Ocean,27,1.8,11,43,Moderate
+W526,R526,Indian Ocean,12,5.4,7,7,Moderate
+W527,R527,Bay of Bengal,47,2.5,14,6,Moderate
+W528,R528,Mediterranean Sea,24,5.2,7,19,Moderate
+W529,R529,Atlantic Ocean,27,3.5,17,35,Moderate
+W530,R530,Pacific Ocean,27,4.2,16,18,Moderate
+W531,R531,South China Sea,20,3.3,20,65,Stormy
+W532,R532,North Sea,22,1.3,17,53,Moderate
+W533,R533,Arabian Sea,43,1.9,14,6,Moderate
+W534,R534,Indian Ocean,42,1.6,11,57,Stormy
+W535,R535,Indian Ocean,23,1.1,18,44,Moderate
+W536,R536,Bay of Bengal,45,1.5,12,44,Moderate
+W537,R537,Mediterranean Sea,43,2.5,17,56,Stormy
+W538,R538,Atlantic Ocean,14,4.9,13,35,Moderate
+W539,R539,Pacific Ocean,48,5.4,10,50,Moderate
+W540,R540,South China Sea,44,1.3,17,42,Moderate
+W541,R541,North Sea,46,2.5,18,22,Moderate
+W542,R542,Arabian Sea,45,2.5,14,32,Moderate
+W543,R543,Indian Ocean,38,4.6,11,58,Stormy
+W544,R544,Indian Ocean,38,5.3,6,25,Moderate
+W545,R545,Bay of Bengal,45,1.7,13,35,Moderate
+W546,R546,Mediterranean Sea,21,6.2,13,19,Moderate
+W547,R547,Atlantic Ocean,33,1.3,8,24,Moderate
+W548,R548,Pacific Ocean,34,4.9,14,42,Moderate
+W549,R549,South China Sea,14,5.9,14,41,Moderate
+W550,R550,North Sea,26,1.2,12,28,Moderate
+W551,R551,Arabian Sea,16,6.7,19,39,Moderate
+W552,R552,Indian Ocean,48,2.0,12,65,Stormy
+W553,R553,Indian Ocean,34,4.2,16,5,Moderate
+W554,R554,Bay of Bengal,24,4.7,15,66,Stormy
+W555,R555,Mediterranean Sea,20,3.9,12,34,Moderate
+W556,R556,Atlantic Ocean,47,1.6,9,8,Moderate
+W557,R557,Pacific Ocean,39,3.3,19,20,Moderate
+W558,R558,South China Sea,28,1.8,13,47,Moderate
+W559,R559,North Sea,37,6.8,12,9,Moderate
+W560,R560,Arabian Sea,41,3.7,13,69,Stormy
+W561,R561,Indian Ocean,22,1.3,13,58,Stormy
+W562,R562,Indian Ocean,36,5.3,6,56,Stormy
+W563,R563,Bay of Bengal,44,6.1,20,22,Stormy
+W564,R564,Mediterranean Sea,27,6.7,5,15,Moderate
+W565,R565,Atlantic Ocean,35,1.9,7,60,Stormy
+W566,R566,Pacific Ocean,46,1.5,6,62,Stormy
+W567,R567,South China Sea,41,2.6,12,5,Moderate
+W568,R568,North Sea,36,3.3,14,30,Moderate
+W569,R569,Arabian Sea,26,2.3,5,42,Moderate
+W570,R570,Indian Ocean,27,4.9,19,57,Stormy
+W571,R571,Indian Ocean,38,3.7,9,66,Stormy
+W572,R572,Bay of Bengal,38,1.9,18,73,Stormy
+W573,R573,Mediterranean Sea,15,1.6,12,37,Moderate
+W574,R574,Atlantic Ocean,31,5.8,12,69,Stormy
+W575,R575,Pacific Ocean,19,1.9,6,27,Moderate
+W576,R576,South China Sea,34,5.3,4,53,Moderate
+W577,R577,North Sea,17,4.4,11,72,Stormy
+W578,R578,Arabian Sea,41,2.2,9,17,Moderate
+W579,R579,Indian Ocean,32,6.7,16,8,Moderate
+W580,R580,Indian Ocean,22,2.3,18,13,Good
+W581,R581,Bay of Bengal,32,2.4,5,33,Moderate
+W582,R582,Mediterranean Sea,25,1.4,4,39,Moderate
+W583,R583,Atlantic Ocean,43,6.7,5,73,Stormy
+W584,R584,Pacific Ocean,31,6.3,14,14,Moderate
+W585,R585,South China Sea,36,6.5,9,61,Stormy
+W586,R586,North Sea,47,4.0,14,21,Moderate
+W587,R587,Arabian Sea,14,2.2,11,60,Stormy
+W588,R588,Indian Ocean,14,6.8,11,52,Moderate
+W589,R589,Indian Ocean,48,1.1,19,56,Stormy
+W590,R590,Bay of Bengal,48,3.6,6,55,Stormy
+W591,R591,Mediterranean Sea,38,4.3,16,32,Moderate
+W592,R592,Atlantic Ocean,47,1.7,20,59,Stormy
+W593,R593,Pacific Ocean,24,4.2,15,17,Moderate
+W594,R594,South China Sea,23,5.1,13,24,Moderate
+W595,R595,North Sea,44,5.9,4,13,Stormy
+W596,R596,Arabian Sea,36,1.9,16,68,Stormy
+W597,R597,Indian Ocean,24,3.8,15,48,Moderate
+W598,R598,Indian Ocean,19,1.6,18,67,Stormy
+W599,R599,Bay of Bengal,36,2.6,5,45,Moderate
+W600,R600,Mediterranean Sea,21,6.7,19,20,Moderate
+W601,R601,Atlantic Ocean,25,2.5,7,41,Moderate
+W602,R602,Pacific Ocean,42,4.0,15,12,Moderate
+W603,R603,South China Sea,44,6.6,16,64,Stormy
+W604,R604,North Sea,40,1.8,14,7,Moderate
+W605,R605,Arabian Sea,45,6.2,11,48,Stormy
+W606,R606,Indian Ocean,47,5.5,6,46,Stormy
+W607,R607,Indian Ocean,36,2.6,20,67,Stormy
+W608,R608,Bay of Bengal,23,6.3,11,72,Stormy
+W609,R609,Mediterranean Sea,29,4.8,20,34,Moderate
+W610,R610,Atlantic Ocean,21,1.2,8,73,Stormy
+W611,R611,Pacific Ocean,27,5.5,20,25,Moderate
+W612,R612,South China Sea,32,1.8,6,46,Moderate
+W613,R613,North Sea,28,3.5,12,25,Moderate
+W614,R614,Arabian Sea,35,4.8,9,40,Moderate
+W615,R615,Indian Ocean,30,3.8,10,30,Moderate
+W616,R616,Indian Ocean,32,4.2,8,35,Moderate
+W617,R617,Bay of Bengal,22,2.5,15,15,Good
+W618,R618,Mediterranean Sea,29,3.6,11,25,Moderate
+W619,R619,Atlantic Ocean,20,2.0,16,10,Good
+W620,R620,Pacific Ocean,27,3.2,13,20,Moderate
+W621,R621,South China Sea,18,1.8,18,8,Good
+W622,R622,North Sea,30,4.0,10,30,Moderate
+W623,R623,Arabian Sea,43,5.8,7,65,Stormy
+W624,R624,Indian Ocean,16,2.9,12,24,Moderate
+W625,R625,Indian Ocean,45,2.5,5,63,Stormy
+W626,R626,Bay of Bengal,25,6.5,10,30,Moderate
+W627,R627,Mediterranean Sea,23,1.2,9,27,Moderate
+W628,R628,Atlantic Ocean,46,6.5,4,41,Stormy
+W629,R629,Pacific Ocean,21,6.8,17,70,Stormy
+W630,R630,South China Sea,38,1.3,10,46,Moderate
+W631,R631,North Sea,32,6.0,15,30,Moderate
+W632,R632,Arabian Sea,15,4.0,10,66,Stormy
+W633,R633,Indian Ocean,32,3.0,18,30,Moderate
+W634,R634,Indian Ocean,25,4.5,13,61,Stormy
+W635,R635,Bay of Bengal,37,1.2,11,31,Moderate
+W636,R636,Mediterranean Sea,23,1.7,17,8,Good
+W637,R637,Atlantic Ocean,14,6.5,15,18,Moderate
+W638,R638,Pacific Ocean,34,6.9,18,57,Stormy
+W639,R639,South China Sea,41,3.5,9,65,Stormy
+W640,R640,North Sea,39,5.7,20,12,Moderate
+W641,R641,Arabian Sea,36,4.8,16,40,Moderate
+W642,R642,Indian Ocean,32,5.4,17,42,Moderate
+W643,R643,Indian Ocean,23,5.3,5,40,Moderate
+W644,R644,Bay of Bengal,22,7.0,19,27,Moderate
+W645,R645,Mediterranean Sea,19,2.4,15,48,Moderate
+W646,R646,Atlantic Ocean,19,6.1,19,20,Moderate
+W647,R647,Pacific Ocean,30,1.5,15,71,Stormy
+W648,R648,South China Sea,13,3.1,11,22,Moderate
+W649,R649,North Sea,14,2.0,20,5,Good
+W650,R650,Arabian Sea,20,2.5,14,9,Good
+W651,R651,Indian Ocean,17,2.9,7,65,Stormy
+W652,R652,Indian Ocean,16,3.6,5,41,Moderate
+W653,R653,Bay of Bengal,30,4.1,9,29,Moderate
+W654,R654,Mediterranean Sea,44,6.8,20,21,Stormy
+W655,R655,Atlantic Ocean,40,4.6,12,31,Moderate
+W656,R656,Pacific Ocean,17,4.5,14,30,Moderate
+W657,R657,South China Sea,18,2.6,12,42,Moderate
+W658,R658,North Sea,33,4.9,11,10,Moderate
+W659,R659,Arabian Sea,35,5.7,11,42,Moderate
+W660,R660,Indian Ocean,25,4.5,13,9,Moderate
+W661,R661,Indian Ocean,37,6.0,9,45,Moderate
+W662,R662,Bay of Bengal,29,4.0,8,17,Moderate
+W663,R663,Mediterranean Sea,29,4.2,18,18,Moderate
+W664,R664,Atlantic Ocean,21,1.4,6,19,Moderate
+W665,R665,Pacific Ocean,20,1.3,13,22,Moderate
+W666,R666,South China Sea,47,1.0,11,55,Stormy
+W667,R667,North Sea,35,7.0,19,54,Moderate
+W668,R668,Arabian Sea,42,5.8,4,15,Stormy
+W669,R669,Indian Ocean,44,1.7,10,18,Moderate
+W670,R670,Indian Ocean,29,4.1,5,16,Moderate
+W671,R671,Bay of Bengal,20,3.0,7,62,Stormy
+W672,R672,Mediterranean Sea,41,1.9,20,54,Moderate
+W673,R673,Atlantic Ocean,31,2.2,12,21,Moderate
+W674,R674,Pacific Ocean,15,2.2,7,54,Moderate
+W675,R675,South China Sea,16,3.0,5,26,Moderate
+W676,R676,North Sea,42,5.6,4,16,Stormy
+W677,R677,Arabian Sea,39,6.6,14,75,Stormy
+W678,R678,Indian Ocean,40,4.8,19,59,Stormy
+W679,R679,Indian Ocean,12,1.7,17,8,Good
+W680,R680,Bay of Bengal,38,1.7,19,75,Stormy
+W681,R681,Mediterranean Sea,29,1.8,7,35,Moderate
+W682,R682,Atlantic Ocean,39,5.2,11,58,Stormy
+W683,R683,Pacific Ocean,26,4.3,15,17,Moderate
+W684,R684,South China Sea,47,6.6,11,70,Stormy
+W685,R685,North Sea,35,2.2,14,15,Moderate
+W686,R686,Arabian Sea,13,5.6,12,5,Moderate
+W687,R687,Indian Ocean,46,4.3,20,32,Moderate
+W688,R688,Indian Ocean,19,6.7,7,60,Stormy
+W689,R689,Bay of Bengal,48,4.8,4,10,Moderate
+W690,R690,Mediterranean Sea,15,6.3,10,50,Moderate
+W691,R691,Atlantic Ocean,16,6.7,5,10,Moderate
+W692,R692,Pacific Ocean,19,5.2,8,21,Moderate
+W693,R693,South China Sea,41,6.1,4,37,Stormy
+W694,R694,North Sea,35,6.3,14,18,Moderate
+W695,R695,Arabian Sea,24,5.7,7,12,Moderate
+W696,R696,Indian Ocean,19,4.7,5,5,Moderate
+W697,R697,Indian Ocean,47,4.4,20,71,Stormy
+W698,R698,Bay of Bengal,39,4.9,9,70,Stormy
+W699,R699,Mediterranean Sea,42,3.6,15,26,Moderate
+W700,R700,Atlantic Ocean,16,1.7,20,45,Moderate
+W701,R701,Pacific Ocean,39,6.0,7,14,Moderate
