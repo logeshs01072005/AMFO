@@ -59,6 +59,17 @@ function formatUsd(value) {
   }).format(value)
 }
 
+function formatDateInput(date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function dateKey(date) {
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+}
+
 function isAccountActive(account) {
   return account.is_active !== false && account.is_active !== 0
 }
@@ -1539,6 +1550,13 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const [currentDateTime] = useState(() => new Date())
   const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
   const currentDate = currentDateTime.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+  const pageTitle = activePage === 'tracking'
+    ? 'Tracking'
+    : activePage === 'profile'
+      ? 'My profile'
+      : activePage === 'support'
+        ? 'Support'
+        : 'Dashboard'
 
   const refreshData = useCallback(async () => {
     setIsRefreshing(true)
@@ -1648,32 +1666,46 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   }
 
   return (
-    <main className="customer-shell">
-      <header className="customer-topbar">
-        <div className="customer-brand"><Brand /><span className="customer-portal-label">CUSTOMER PORTAL</span></div>
+    <div className="customer-shell">
+      <aside className="customer-sidebar">
+        <div className="customer-sidebar-brand">
+          <Brand />
+          <span className="customer-portal-label">CUSTOMER PORTAL</span>
+        </div>
+        <span className="customer-sidebar-label">WORKSPACE</span>
         <nav className="customer-nav" aria-label="Customer navigation">
-          <button className={activePage === 'dashboard' ? 'active' : ''} type="button" aria-current={activePage === 'dashboard' ? 'page' : undefined} onClick={returnToDashboard}>Dashboard</button>
-          <button className={activePage === 'profile' ? 'active' : ''} type="button" aria-current={activePage === 'profile' ? 'page' : undefined} onClick={() => { setActivePage('profile'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>My profile</button>
-          <button className={activePage === 'support' ? 'active' : ''} type="button" aria-current={activePage === 'support' ? 'page' : undefined} onClick={() => { setActivePage('support'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}>Support</button>
+          <button className={activePage === 'dashboard' ? 'active' : ''} type="button" aria-label="Dashboard" title="Dashboard" aria-current={activePage === 'dashboard' ? 'page' : undefined} onClick={returnToDashboard}><Icon name="grid" size={18} /><span>Dashboard</span></button>
+          <button className={activePage === 'tracking' ? 'active' : ''} type="button" aria-label="Tracking" title="Tracking" aria-current={activePage === 'tracking' ? 'page' : undefined} onClick={() => { setActivePage('tracking'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="compass" size={18} /><span>Tracking</span></button>
+          <button className={activePage === 'profile' ? 'active' : ''} type="button" aria-label="Profile" title="Profile" aria-current={activePage === 'profile' ? 'page' : undefined} onClick={() => { setActivePage('profile'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="users" size={18} /><span>Profile</span></button>
+          <button className={activePage === 'support' ? 'active' : ''} type="button" aria-label="Support" title="Support" aria-current={activePage === 'support' ? 'page' : undefined} onClick={() => { setActivePage('support'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="mail" size={18} /><span>Support</span></button>
         </nav>
-        <time className="topbar-date customer-topbar-date" dateTime={currentDateTime.toISOString().split('T')[0]}>
-          <span>{currentDay}, {currentDate}</span>
-        </time>
-        <button className="secondary-button refresh-button" type="button" onClick={refreshData} disabled={isRefreshing}>
-          <Icon name="refresh" size={15} /> {isRefreshing ? 'Refreshing…' : 'Refresh'}
-        </button>
-        <NotificationBell />
-        <div className="customer-account">
-          <span><strong>{displayName}</strong><small>{user.email}</small></span>
-          <button className="exit-button" type="button" onClick={returnToDashboard} aria-label="Return to customer dashboard" title="Return to customer dashboard">
-            <Icon name="grid" size={16} /><span>Exit</span>
-          </button>
+        <div className="customer-sidebar-footer">
+          <div className="customer-sidebar-user">
+            <div className="customer-account-avatar" aria-hidden="true">{displayName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()}</div>
+            <span><strong>{displayName}</strong><small>{user.email}</small></span>
+          </div>
           <button className="exit-button signout-button" type="button" onClick={signOut} aria-label="Sign out" title="Sign out" disabled={isLoggingOut}>
             <Icon name="logout" size={16} /><span>{isLoggingOut ? 'Signing out' : 'Sign out'}</span>
           </button>
         </div>
-      </header>
-      <div className="customer-content">
+      </aside>
+      <div className="customer-main-area">
+        <header className="customer-topbar">
+          <div className="customer-page-heading">
+            <span>AMFO CUSTOMER PORTAL</span>
+            <h1>{pageTitle}</h1>
+          </div>
+          <div className="customer-toolbar-actions">
+            <time className="topbar-date customer-topbar-date" dateTime={currentDateTime.toISOString().split('T')[0]}>
+              <span>{currentDay}, {currentDate}</span>
+            </time>
+            <button className="secondary-button refresh-button" type="button" onClick={refreshData} disabled={isRefreshing}>
+              <Icon name="refresh" size={15} /> {isRefreshing ? 'Refreshing…' : 'Refresh'}
+            </button>
+            <NotificationBell />
+          </div>
+        </header>
+        <main className="customer-content">
         {authNotice && <p className="account-notice" role="status">{authNotice}</p>}
         {activePage === 'dashboard' && <section className="customer-welcome">
           <div><div className="form-kicker">AMFO CUSTOMER ACCOUNT</div><h1>Welcome, {displayName.split(' ')[0]}</h1><p>Explore shipping lanes, track routes in real time, and manage your freight requests.</p></div>
@@ -1710,6 +1742,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
             </div>
           </section>
         </> : activePage === 'support' ? <SupportPage /> : <>
+        {activePage === 'dashboard' && <>
         <section className="customer-insights" aria-label="Route intelligence overview">
           <article><span>My quotations</span><strong>{quotes.length}</strong><small>Total requests submitted</small></article>
           <article><span>Awaiting review</span><strong>{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</strong><small>Pending or in review</small></article>
@@ -1822,7 +1855,12 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
             </button>
           </article>}
         </section>
+        </>}
 
+        {activePage === 'tracking' && <>
+        <section className="customer-welcome customer-page-welcome">
+          <div><div className="form-kicker">SHIPMENT OVERVIEW</div><h1>Track your shipments</h1><p>Review quotation decisions, shipment status, and estimated arrival details in one place.</p></div>
+        </section>
         <section className="customer-section customer-quotes">
           <div className="customer-section-heading">
             <div>
@@ -1889,14 +1927,16 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                   </button>
                 </span>
               </article>)}</div>
-            : <div className="customer-empty">{quoteQuery || quoteStatusFilter !== 'All statuses' ? 'No quotation requests match your search.' : 'No quotation requests yet. Choose a route above to get started.'}</div>}
+            : <div className="customer-empty">{quoteQuery || quoteStatusFilter !== 'All statuses' ? 'No quotation requests match your search.' : 'No quotation requests yet. Start from Dashboard to find a shipping route.'}</div>}
         </section>
         </>}
+        </>}
+        </main>
       </div>
       {showQuoteForm && <QuotationDialog routes={routes} defaultRouteId={selectedRouteId} onClose={() => setShowQuoteForm(false)} onSubmit={requestQuote} />}
       {trackingQuote && <RouteTrackerModal quote={trackingQuote} onClose={() => setTrackingQuote(null)} />}
       {showProfileEditor && <ProfileEditor user={user} onClose={() => setShowProfileEditor(false)} onSave={onProfileUpdate} />}
-    </main>
+    </div>
   )
 }
 
@@ -1915,6 +1955,13 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All statuses')
   const [customerFilter, setCustomerFilter] = useState('All customers')
+  const [quoteTrendRange, setQuoteTrendRange] = useState('7d')
+  const [quoteTrendStart, setQuoteTrendStart] = useState(() => {
+    const date = new Date()
+    date.setDate(date.getDate() - 6)
+    return formatDateInput(date)
+  })
+  const [quoteTrendEnd, setQuoteTrendEnd] = useState(() => formatDateInput(new Date()))
   const [showQuoteForm, setShowQuoteForm] = useState(false)
   const [showAccountForm, setShowAccountForm] = useState(false)
   const [selectedQuote, setSelectedQuote] = useState(null)
@@ -2138,23 +2185,106 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       if (!quote.createdAt) return
       const createdAt = new Date(`${quote.createdAt.replace(' ', 'T')}Z`)
       if (Number.isNaN(createdAt.getTime())) return
-      const key = `${createdAt.getFullYear()}-${createdAt.getMonth()}-${createdAt.getDate()}`
+      const key = dateKey(createdAt)
       countsByDate.set(key, (countsByDate.get(key) || 0) + 1)
     })
 
     const today = new Date(currentDateTime)
     today.setHours(0, 0, 0, 0)
-    return Array.from({ length: 7 }, (_, index) => {
-      const date = new Date(today)
-      date.setDate(today.getDate() - (6 - index))
-      const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
-      return {
-        key,
-        label: date.toLocaleDateString(undefined, { weekday: 'short' }),
-        count: countsByDate.get(key) || 0,
+    const parseDateInput = (value) => {
+      if (!value) return null
+      const [year, month, day] = value.split('-').map(Number)
+      const date = new Date(year, month - 1, day)
+      return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+        ? date
+        : null
+    }
+
+    let startDate
+    let endDate = today
+    if (quoteTrendRange === '7d' || quoteTrendRange === '30d') {
+      startDate = new Date(today)
+      startDate.setDate(today.getDate() - (quoteTrendRange === '7d' ? 6 : 29))
+    } else if (quoteTrendRange === '12m') {
+      startDate = new Date(today.getFullYear(), today.getMonth() - 11, 1)
+    } else {
+      startDate = parseDateInput(quoteTrendStart)
+      endDate = parseDateInput(quoteTrendEnd)
+      if (!startDate || !endDate) return []
+      startDate.setHours(0, 0, 0, 0)
+      endDate.setHours(0, 0, 0, 0)
+    }
+    if (startDate > endDate || endDate > today) return []
+
+    const calendarDay = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000
+    const dayCount = calendarDay(endDate) - calendarDay(startDate) + 1
+    const bucketUnit = dayCount <= 14 ? 'day' : dayCount <= 90 ? 'week' : 'month'
+    const countBetween = (firstDay, lastDay) => {
+      let count = 0
+      const date = new Date(firstDay)
+      while (date <= lastDay) {
+        count += countsByDate.get(dateKey(date)) || 0
+        date.setDate(date.getDate() + 1)
       }
+      return count
+    }
+    const makeBucket = (firstDay, lastDay, label) => ({
+      key: dateKey(firstDay),
+      label,
+      count: countBetween(firstDay, lastDay),
     })
-  }, [quotes, currentDateTime])
+
+    if (bucketUnit === 'day') {
+      return Array.from({ length: dayCount }, (_, index) => {
+        const date = new Date(startDate)
+        date.setDate(startDate.getDate() + index)
+        const label = dayCount <= 7
+          ? date.toLocaleDateString(undefined, { weekday: 'short' })
+          : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+        return makeBucket(date, date, label)
+      })
+    }
+
+    if (bucketUnit === 'week') {
+      const buckets = []
+      const weekStart = new Date(startDate)
+      while (weekStart <= endDate) {
+        const weekEnd = new Date(weekStart)
+        weekEnd.setDate(weekEnd.getDate() + 6)
+        if (weekEnd > endDate) weekEnd.setTime(endDate.getTime())
+        buckets.push(makeBucket(
+          weekStart,
+          weekEnd,
+          weekStart.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+        ))
+        weekStart.setDate(weekStart.getDate() + 7)
+      }
+      return buckets
+    }
+
+    const buckets = []
+    const monthStart = new Date(startDate.getFullYear(), startDate.getMonth(), 1)
+    while (monthStart <= endDate) {
+      const monthEnd = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 0)
+      const bucketStart = monthStart < startDate ? startDate : monthStart
+      const bucketEnd = monthEnd > endDate ? endDate : monthEnd
+      buckets.push(makeBucket(
+        bucketStart,
+        bucketEnd,
+        monthStart.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }),
+      ))
+      monthStart.setMonth(monthStart.getMonth() + 1)
+    }
+    return buckets
+  }, [quotes, currentDateTime, quoteTrendRange, quoteTrendStart, quoteTrendEnd])
+  const quoteTrendTotal = quoteTrendData.reduce((total, bucket) => total + bucket.count, 0)
+  const quoteTrendDescription = quoteTrendRange === '7d'
+    ? 'New requests over the last 7 days'
+    : quoteTrendRange === '30d'
+      ? 'New requests over the last 30 days'
+      : quoteTrendRange === '12m'
+        ? 'New requests over the last 12 months'
+        : 'New requests in the selected date range'
   const maxQuoteTrendCount = Math.max(1, ...quoteTrendData.map((day) => day.count))
   const quoteStatusTotal = quoteStatusData.reduce((total, item) => total + item.count, 0)
 
@@ -2568,27 +2698,67 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
           <section className="dashboard-charts-grid" aria-label="Quotation insights">
             <article className="panel chart-panel">
               <div className="chart-panel-heading">
-                <div><h2>Quotation volume</h2><p>New requests over the last seven days</p></div>
-                <span className="chart-period-label">7 days</span>
-              </div>
-              <div
-                className="quote-trend-chart"
-                role="img"
-                aria-label={`Quotations per day: ${quoteTrendData.map((day) => `${day.label} ${day.count}`).join(', ')}`}
-              >
-                {quoteTrendData.map((day) => (
-                  <div className="quote-trend-column" key={day.key} title={`${day.label}: ${day.count} quotations`}>
-                    <span className="quote-trend-value">{day.count}</span>
-                    <div className="quote-trend-bar-track">
-                      <span
-                        className="quote-trend-bar"
-                        style={{ height: day.count ? `${Math.max(8, (day.count / maxQuoteTrendCount) * 100)}%` : '0%' }}
+                <div><h2>Quotation volume</h2><p>{quoteTrendDescription}</p></div>
+                <div className="chart-period-controls">
+                  <select
+                    className="chart-period-select"
+                    aria-label="Quotation volume date range"
+                    value={quoteTrendRange}
+                    onChange={(event) => setQuoteTrendRange(event.target.value)}
+                  >
+                    <option value="7d">Last 7 days</option>
+                    <option value="30d">Last month (30 days)</option>
+                    <option value="12m">Last year (12 months)</option>
+                    <option value="custom">Custom range</option>
+                  </select>
+                  {quoteTrendRange === 'custom' && <div className="chart-custom-range">
+                    <label>From
+                      <input
+                        type="date"
+                        value={quoteTrendStart}
+                        max={quoteTrendEnd || formatDateInput(currentDateTime)}
+                        onChange={(event) => setQuoteTrendStart(event.target.value)}
                       />
-                    </div>
-                    <span className="quote-trend-day">{day.label}</span>
-                  </div>
-                ))}
+                    </label>
+                    <label>To
+                      <input
+                        type="date"
+                        value={quoteTrendEnd}
+                        min={quoteTrendStart || undefined}
+                        max={formatDateInput(currentDateTime)}
+                        onChange={(event) => setQuoteTrendEnd(event.target.value)}
+                      />
+                    </label>
+                  </div>}
+                  <span className="chart-period-label">{quoteTrendTotal} requests</span>
+                </div>
               </div>
+              {quoteTrendData.length
+                ? <div className="quote-trend-chart-scroll">
+                  <div
+                    className="quote-trend-chart"
+                    role="img"
+                    aria-label={`Quotation volume: ${quoteTrendData.map((day) => `${day.label} ${day.count}`).join(', ')}`}
+                    style={{
+                      gridTemplateColumns: `repeat(${quoteTrendData.length}, minmax(0, 1fr))`,
+                      minWidth: quoteTrendData.length > 14 ? `${quoteTrendData.length * 42}px` : undefined,
+                    }}
+                  >
+                    {quoteTrendData.map((day) => (
+                      <div className="quote-trend-column" key={day.key} title={`${day.label}: ${day.count} quotations`}>
+                        <span className="quote-trend-value">{day.count}</span>
+                        <div className="quote-trend-bar-track">
+                          <span
+                            className="quote-trend-bar"
+                            style={{ height: day.count ? `${Math.max(8, (day.count / maxQuoteTrendCount) * 100)}%` : '0%' }}
+                          />
+                        </div>
+                        <span className="quote-trend-day">{day.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                : <p className="quote-trend-empty">Choose a valid start and end date to view quotation volume.</p>}
             </article>
 
             <article className="panel chart-panel">

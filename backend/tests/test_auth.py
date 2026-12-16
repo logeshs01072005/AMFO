@@ -1120,8 +1120,9 @@ class AuthenticationTests(unittest.TestCase):
                 self.assertEqual(requested.status_code, 200)
                 self.assertIn("If an account exists", requested.json()["message"])
                 send_email.assert_called_once()
-                sent_email, otp = send_email.call_args.args
+                sent_email, otp, full_name = send_email.call_args.args
                 self.assertEqual(sent_email, email)
+                self.assertEqual(full_name, "Email Reset Customer")
                 self.assertRegex(otp, r"^\d{6}$")
 
                 repeated = client.post(
@@ -1173,7 +1174,11 @@ class AuthenticationTests(unittest.TestCase):
                 "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop",
             },
         ), patch.object(main.smtplib, "SMTP_SSL") as smtp_ssl:
-            main._send_password_reset_email("customer@example.com", "042681")
+            main._send_password_reset_email(
+                "customer@example.com",
+                "042681",
+                "Amara Customer",
+            )
 
         smtp_ssl.assert_called_once()
         self.assertEqual(smtp_ssl.call_args.args[:2], ("smtp.gmail.com", 465))
@@ -1181,7 +1186,12 @@ class AuthenticationTests(unittest.TestCase):
         server.login.assert_called_once_with("amfo.test@gmail.com", "abcdefghijklmnop")
         message = server.send_message.call_args.args[0]
         self.assertEqual(message["To"], "customer@example.com")
-        self.assertIn("042681", message.get_content())
+        email_body = message.get_content()
+        self.assertIn("Hello Amara Customer,", email_body)
+        self.assertIn("042681", email_body)
+        self.assertIn("within five minutes", email_body)
+        self.assertIn("do not share it with anyone", email_body)
+        self.assertIn("Your password will remain unchanged", email_body)
 
     def test_password_reset_otp_expires_after_five_minutes(self):
         email = "expired-reset@example.com"

@@ -37,6 +37,7 @@ if not SESSION_SECRET:
 class PasswordResetOtp:
     email: str
     user_id: int
+    full_name: str | None
     code: str
     expires_at: float
     failed_attempts: int = 0
@@ -422,7 +423,7 @@ def create_password_reset_otp(email: str) -> tuple[str, PasswordResetOtp | None]
     normalized_email = _normalize_email(email)
     with database_connection() as connection:
         user = connection.execute(
-            "SELECT id, email FROM users WHERE email = ?",
+            "SELECT id, email, full_name FROM users WHERE email = ?",
             (normalized_email,),
         ).fetchone()
 
@@ -443,6 +444,7 @@ def create_password_reset_otp(email: str) -> tuple[str, PasswordResetOtp | None]
         challenge = PasswordResetOtp(
             email=user["email"],
             user_id=user["id"],
+            full_name=user["full_name"],
             code=f"{secrets.randbelow(1_000_000):06d}",
             expires_at=now + PASSWORD_RESET_OTP_TTL_SECONDS,
         )

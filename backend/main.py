@@ -152,7 +152,7 @@ def _validate_supabase_password(password: str):
         )
 
 
-def _send_password_reset_email(email: str, otp: str):
+def _send_password_reset_email(email: str, otp: str, full_name: str | None):
     gmail_user = os.environ.get("GMAIL_USER", "").strip()
     gmail_app_password = "".join(
         os.environ.get("GMAIL_APP_PASSWORD", "").split()
@@ -162,14 +162,21 @@ def _send_password_reset_email(email: str, otp: str):
             "Set GMAIL_USER and GMAIL_APP_PASSWORD in backend/.env."
         )
 
+    greeting_name = " ".join((full_name or "").split()) or "there"
     message = EmailMessage()
     message["Subject"] = "AMFO password reset code"
     message["From"] = gmail_user
     message["To"] = email
     message.set_content(
-        f"Your AMFO password reset code is {otp}.\n\n"
-        "This code expires in 5 minutes. If you did not request a password "
-        "reset, you can ignore this email."
+        f"Hello {greeting_name},\n\n"
+        "We received a request to reset the password for your AMFO account.\n\n"
+        "Your six-digit password reset code is:\n"
+        f"{otp}\n\n"
+        "Enter this code on the password reset page within five minutes. For "
+        "your security, do not share it with anyone.\n\n"
+        "If you did not request this change, you can ignore this email. "
+        "Your password will remain unchanged.\n\n"
+        "AMFO Support"
     )
     with smtplib.SMTP_SSL(
         "smtp.gmail.com",
@@ -444,7 +451,11 @@ def request_password_reset(payload: PasswordResetRequest):
         raise RuntimeError("Password reset challenge creation returned no challenge.")
 
     try:
-        _send_password_reset_email(challenge.email, challenge.code)
+        _send_password_reset_email(
+            challenge.email,
+            challenge.code,
+            challenge.full_name,
+        )
     except (PasswordResetEmailConfigurationError, smtplib.SMTPException, OSError) as error:
         invalidate_password_reset_otp(challenge.email, challenge.code)
         logger.exception("Could not send a password reset email.")
