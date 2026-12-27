@@ -1,4 +1,5 @@
 import hashlib
+from copy import deepcopy
 import os
 import re
 import sqlite3
@@ -56,6 +57,413 @@ class AuthenticationTests(unittest.TestCase):
             agent.pricing["route_id"] != route_id
         ].copy()
         self.addCleanup(setattr, agent, "pricing", original_pricing)
+
+    def test_admin_approval_rechecks_and_applies_changed_price(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "price-recheck@example.com",
+            "price-recheck-password",
+            "Price Recheck Customer",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+        route = main.route_agent.get_route("R001")
+        original = main.quotation_service.price_route(
+            route_id="R001",
+            base_freight=route["base_freight_usd"],
+            containers=1,
+        )
+        changed = deepcopy(original)
+        changed["pricing"]["demand_adjusted_cost_usd"] += 100
+        changed["quotation"]["total_quotation_usd"] += 100
+
+        with patch.object(
+            main.quotation_service,
+            "price_route",
+            side_effect=[original, changed, changed, changed],
+        ):
+            with TestClient(main.app) as client:
+                self.assertEqual(
+                    post_with_captcha(
+                        client,
+                        "/api/auth/login",
+                        {
+                            "email": "admin@example.com",
+                            "password": "a-secure-test-password-2026",
+                        },
+                    ).status_code,
+                    200,
+                )
+                created = client.post(
+                    "/api/quotations",
+                    json={
+                        "customer_user_id": customer["id"],
+                        "route_id": "R001",
+                        "cargo_type": "electronics",
+                        "containers": 1,
+                    },
+                )
+                self.assertEqual(created.status_code, 201)
+                quote_id = created.json()["id"]
+
+                rechecked = client.patch(
+                    f"/api/admin/quotations/{quote_id}/status",
+                    json={"status": "Approved"},
+                )
+                self.assertEqual(rechecked.status_code, 200)
+                self.assertTrue(rechecked.json()["price_changed"])
+                self.assertEqual(
+                    rechecked.json()["quotation"]["status"],
+                    "In Review",
+                )
+                self.assertEqual(
+                    rechecked.json()["quotation"]["total_quotation_usd"],
+                    changed["quotation"]["total_quotation_usd"],
+                )
+
+                approved = client.patch(
+                    f"/api/admin/quotations/{quote_id}/status",
+                    json={"status": "Approved"},
+                )
+                self.assertEqual(approved.status_code, 200)
+                self.assertFalse(approved.json()["price_changed"])
+                self.assertEqual(
+                    approved.json()["quotation"]["status"],
+                    "Approved",
+                )
+                self.assertIsNotNone(
+                    approved.json()["quotation"]["approved_at"]
+                )
+
+    def test_customer_can_recheck_and_resubmit_with_latest_price(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "customer-resubmit@example.com",
+            "customer-resubmit-password",
+            "Customer Resubmit",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+        route = main.route_agent.get_route("R001")
+        original = main.quotation_service.price_route(
+            route_id="R001",
+            base_freight=route["base_freight_usd"],
+            containers=1,
+        )
+        changed = deepcopy(original)
+        changed["pricing"]["demand_adjusted_cost_usd"] += 100
+        changed["quotation"]["total_quotation_usd"] += 100
+
+        with patch.object(
+            main.quotation_service,
+            "price_route",
+            side_effect=[original, changed, changed, changed],
+        ):
+            with TestClient(main.app) as client:
+                login = post_with_captcha(
+                    client,
+                    "/api/auth/login",
+                    {
+                        "email": customer["email"],
+                        "password": "customer-resubmit-password",
+                    },
+                )
+                self.assertEqual(login.status_code, 200)
+                created = client.post(
+                    "/api/quotations",
+                    json={
+                        "route_id": "R001",
+                        "cargo_type": "electronics",
+                        "containers": 1,
+                    },
+                )
+                self.assertEqual(created.status_code, 201)
+                quote_id = created.json()["id"]
+
+                rechecked = client.post(
+                    f"/api/quotations/{quote_id}/recheck"
+                )
+                self.assertEqual(rechecked.status_code, 200)
+                self.assertTrue(
+                    rechecked.json()["quotation"]["price_changed"]
+                )
+                self.assertEqual(
+                    rechecked.json()["quotation"]["status"],
+                    "In Review",
+                )
+
+                all_rechecked = client.post("/api/quotations/recheck-all")
+                self.assertEqual(all_rechecked.status_code, 200)
+                self.assertEqual(all_rechecked.json()["changed_count"], 0)
+                self.assertEqual(all_rechecked.json()["unchanged_count"], 1)
+                self.assertEqual(
+                    all_rechecked.json()["unchanged_quotations"][0]
+                    ["status"],
+                    "In Review",
+                )
+                self.assertEqual(
+                    all_rechecked.json()["unchanged_quotations"][0]
+                    ["live_pricing_summary"]["total_quotation_usd"],
+                    changed["quotation"]["total_quotation_usd"],
+                )
+
+                resubmitted = client.post(
+                    f"/api/quotations/{quote_id}/resubmit"
+                )
+                self.assertEqual(resubmitted.status_code, 200)
+                self.assertEqual(
+                    resubmitted.json()["old_quotation"]["status"],
+                    "Resubmitted",
+                )
+                self.assertEqual(
+                    resubmitted.json()["quotation"]["status"],
+                    "Submitted",
+                )
+                self.assertEqual(
+                    resubmitted.json()["quotation"]["total_quotation_usd"],
+                    changed["quotation"]["total_quotation_usd"],
+                )
+                admin_id = next(
+                    account["id"]
+                    for account in auth.list_users()
+                    if account["role"] == "admin"
+                )
+                for notification in auth.list_notifications(admin_id):
+                    if (
+                        "New quote" in notification["title"]
+                        or "Quotation resubmitted" in notification["title"]
+                    ):
+                        self.delete_notification(notification["id"])
+
+    def test_booked_quotes_are_not_rechecked_or_repriced(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "locked-quote@example.com",
+            "locked-quote-password",
+            "Locked Quote Customer",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+
+        with TestClient(main.app) as client:
+            login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": customer["email"],
+                    "password": "locked-quote-password",
+                },
+            )
+            self.assertEqual(login.status_code, 200)
+            created = client.post(
+                "/api/quotations",
+                json={
+                    "route_id": "R001",
+                    "cargo_type": "electronics",
+                    "containers": 1,
+                },
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+            quote_id = created.json()["id"]
+            original_quote = next(
+                quote
+                for quote in auth.list_quotations(customer["id"])
+                if quote["id"] == quote_id
+            )
+            self.assertTrue(
+                auth.update_shipment_status(quote_id, "In transit", "Not booked")
+            )
+
+            with patch.object(main.quotation_service, "price_route") as price_route:
+                rechecked = client.post("/api/quotations/recheck-all")
+                self.assertEqual(rechecked.status_code, 200, rechecked.text)
+                self.assertEqual(rechecked.json()["skipped_count"], 1)
+                self.assertEqual(rechecked.json()["changed_count"], 0)
+                self.assertEqual(price_route.call_count, 0)
+
+                single_recheck = client.post(
+                    f"/api/quotations/{quote_id}/recheck"
+                )
+                self.assertEqual(single_recheck.status_code, 409)
+
+            final_quote = next(
+                quote
+                for quote in auth.list_quotations(customer["id"])
+                if quote["id"] == quote_id
+            )
+            self.assertEqual(final_quote["shipment_status"], "In transit")
+            self.assertEqual(
+                final_quote["pricing_snapshot"],
+                original_quote["pricing_snapshot"],
+            )
+            self.assertEqual(
+                final_quote["weather_snapshot"],
+                original_quote["weather_snapshot"],
+            )
+
+    def test_price_change_blocks_booking_and_creates_customer_revision(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "booking-price-change@example.com",
+            "booking-price-change-password",
+            "Booking Price Change Customer",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+
+        with TestClient(main.app) as admin_client:
+            login = post_with_captcha(
+                admin_client,
+                "/api/auth/login",
+                {
+                    "email": "admin@example.com",
+                    "password": "a-secure-test-password-2026",
+                },
+            )
+            self.assertEqual(login.status_code, 200)
+            created = admin_client.post(
+                "/api/quotations",
+                json={
+                    "customer_user_id": customer["id"],
+                    "route_id": "R001",
+                    "cargo_type": "electronics",
+                    "containers": 1,
+                },
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+            quote_id = created.json()["id"]
+            original_quote = next(
+                quote for quote in auth.list_quotations()
+                if quote["id"] == quote_id
+            )
+            original_pricing = original_quote["pricing_snapshot"]
+            changed_pricing = deepcopy(original_pricing)
+            changed_pricing["pricing"]["port_charge_usd"] += 40
+            changed_pricing["quotation"]["total_quotation_usd"] += 40
+            self.assertTrue(
+                auth.update_quotation_status(quote_id, "APPROVED")
+            )
+
+            with patch.object(
+                main.quotation_service,
+                "price_route",
+                return_value=changed_pricing,
+            ):
+                booking = admin_client.patch(
+                    f"/api/admin/quotations/{quote_id}/shipment-status",
+                    json={"status": "Booked"},
+                )
+            self.assertEqual(booking.status_code, 409)
+            revised_quote = next(
+                quote for quote in auth.list_quotations()
+                if quote["id"] == quote_id
+            )
+            self.assertEqual(revised_quote["shipment_status"], "Not booked")
+            self.assertEqual(revised_quote["status"], "REVISION_REQUIRED")
+            self.assertEqual(
+                revised_quote["original_data"]["pricing"],
+                original_pricing,
+            )
+            self.assertEqual(
+                revised_quote["pricing_snapshot"],
+                changed_pricing,
+            )
+
+    def test_customer_can_edit_and_resubmit_revision_without_losing_original_quote(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "customer-edit-revision@example.com",
+            "customer-edit-revision-password",
+            "Revision Editor",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+
+        with TestClient(main.app) as client:
+            login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": customer["email"],
+                    "password": "customer-edit-revision-password",
+                },
+            )
+            self.assertEqual(login.status_code, 200)
+            created = client.post(
+                "/api/quotations",
+                json={
+                    "route_id": "R001",
+                    "cargo_type": "electronics",
+                    "containers": 1,
+                },
+            )
+            self.assertEqual(created.status_code, 201)
+            quote_id = created.json()["id"]
+
+            self.assertEqual(client.post("/api/auth/logout").status_code, 200)
+            admin_login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": "admin@example.com",
+                    "password": "a-secure-test-password-2026",
+                },
+            )
+            self.assertEqual(admin_login.status_code, 200)
+            revision = client.post(
+                f"/api/admin/quotations/{quote_id}/revision",
+                json={
+                    "change_reason": "ROUTE_CHANGE",
+                    "admin_note": "Please review the revised route and schedule.",
+                    "alternative_options": [
+                        {"label": "Use alternative service", "route_id": "R002"}
+                    ],
+                    "expires_hours": 24,
+                },
+            )
+            self.assertEqual(revision.status_code, 200)
+
+            self.assertEqual(client.post("/api/auth/logout").status_code, 200)
+            customer_login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": customer["email"],
+                    "password": "customer-edit-revision-password",
+                },
+            )
+            self.assertEqual(customer_login.status_code, 200)
+            resubmitted = client.post(
+                f"/api/quotations/{quote_id}/respond",
+                json={
+                    "action": "SELECT_ALTERNATIVE",
+                    "alternative_index": 0,
+                    "route_id": "R002",
+                    "cargo_type": "electronics",
+                    "containers": 2,
+                },
+            )
+            self.assertEqual(resubmitted.status_code, 200)
+            updated_quote = resubmitted.json()["quotation"]
+            self.assertEqual(updated_quote["id"], quote_id)
+            self.assertEqual(updated_quote["status"], "Resubmitted")
+            self.assertEqual(updated_quote["route_id"], "R002")
+            self.assertEqual(updated_quote["containers"], 2)
+            self.assertEqual(updated_quote["original_data"]["route_id"], "R001")
+
+            with auth.database_connection() as connection:
+                revisions = connection.execute(
+                    "SELECT version, status FROM quotation_revisions WHERE quotation_id = ? ORDER BY version",
+                    (quote_id,),
+                ).fetchall()
+            self.assertEqual(
+                [(row["version"], row["status"]) for row in revisions],
+                [(2, "REVISION_REQUIRED"), (3, "RESUBMITTED")],
+            )
+            admin_id = next(
+                account["id"]
+                for account in auth.list_users()
+                if account["role"] == "admin"
+            )
+            quote_label = f"Q-{quote_id:04d}"
+            for notification in auth.list_notifications(admin_id):
+                if quote_label in notification["title"]:
+                    self.delete_notification(notification["id"])
 
     def test_admin_can_deactivate_and_reactivate_customer_without_deleting_quotations(self):
         auth.initialize_auth_database()
@@ -601,6 +1009,10 @@ class AuthenticationTests(unittest.TestCase):
                 priced_route["pricing"]["operating_cost_usd"],
                 2075.0,
             )
+            self.assertEqual(priced_route["recommendation_type"], "Recommended")
+            self.assertEqual(priced_route["recommendation_rank"], 1)
+            self.assertIsInstance(priced_route["route_score"], float)
+            self.assertIn("transit_score", priced_route["score_breakdown"])
             self.assertEqual(priced_route["total_profit_usd"], 366.18)
             added_route = next(
                 route for route in route_catalog if route["route_id"] == "R025"
@@ -1037,6 +1449,68 @@ class AuthenticationTests(unittest.TestCase):
             )
             self.assertEqual(updated.status_code, 200)
             self.assertEqual(updated.json()["user"]["phone"], "+14155550124")
+
+    def test_stakeholder_feedback_is_private_to_submitter_and_visible_to_admin(self):
+        auth.initialize_auth_database()
+        customer = auth.create_user(
+            "feedback-customer@example.com",
+            "feedback-customer-password",
+            "Feedback Customer",
+        )
+        self.addCleanup(auth.delete_user, customer["id"])
+
+        with TestClient(main.app) as client:
+            self.assertEqual(client.post("/api/feedback", json={
+                "rating": 5,
+                "comment": "Great service.",
+            }).status_code, 401)
+
+            customer_login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": "feedback-customer@example.com",
+                    "password": "feedback-customer-password",
+                },
+            )
+            self.assertEqual(customer_login.status_code, 200)
+
+            submitted = client.post(
+                "/api/feedback",
+                json={"rating": 5, "comment": "  Great service.  "},
+            )
+            self.assertEqual(submitted.status_code, 201)
+            feedback = submitted.json()["feedback"]
+            self.assertEqual(feedback["comment"], "Great service.")
+            self.assertEqual(feedback["role"], "user")
+            self.assertEqual(
+                client.get("/api/feedback/me").json()["feedback"][0]["id"],
+                feedback["id"],
+            )
+            self.assertEqual(client.get("/api/admin/feedback").status_code, 403)
+            self.assertEqual(client.post("/api/auth/logout").status_code, 200)
+
+            admin_login = post_with_captcha(
+                client,
+                "/api/auth/login",
+                {
+                    "email": "admin@example.com",
+                    "password": "a-secure-test-password-2026",
+                },
+            )
+            self.assertEqual(admin_login.status_code, 200)
+            admin_feedback = client.get("/api/admin/feedback")
+            self.assertEqual(admin_feedback.status_code, 200)
+            self.assertEqual(
+                admin_feedback.json()["feedback"][0]["id"],
+                feedback["id"],
+            )
+
+            blank_feedback = client.post(
+                "/api/feedback",
+                json={"rating": 3, "comment": "   "},
+            )
+            self.assertEqual(blank_feedback.status_code, 422)
 
     def test_legacy_sms_state_is_removed_and_email_recovery_routes_exist(self):
         main.initialize_auth_database()

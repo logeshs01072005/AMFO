@@ -3,11 +3,15 @@ import os
 import smtplib
 import ssl
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import unquote
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -16,23 +20,36 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 from app.agents.pricing_agent import PricingAgent
 from app.agents.route_agents import RouteAgent
 from app.agents.weather_agent import WeatherAgent
+from app.agents.customs_agent import CustomsAgent
+from app.customs_documents import (
+    create_customs_document,
+    get_customs_document,
+    list_customs_document_reviews,
+    list_customs_documents,
+    list_customs_document_storage_keys,
+    review_customs_document,
+)
 from app.services.quotation_services import QuotationService
 from app.auth import (
     SESSION_SECRET,
     authenticate_user,
     create_captcha_challenge,
     create_notifications,
+    create_stakeholder_feedback,
+    create_quotation_feedback,
     create_password_reset_otp,
     create_quotation,
     create_user,
     consume_password_reset_otp,
     get_current_admin,
     get_current_user,
+    get_quotation_feedback,
     get_user_by_email,
     initialize_auth_database,
     deactivate_customer,
     list_quotations,
     list_notifications,
+    list_stakeholder_feedback,
     list_users,
     hash_password_bcrypt,
     invalidate_password_reset_otp,
@@ -42,6 +59,10 @@ from app.auth import (
     update_user_profile,
     update_user_password,
     update_quotation_status,
+    update_quotation_customs_status,
+    mark_quotation_resubmitted,
+    request_quotation_revision,
+    respond_to_quotation_revision,
     update_shipment_status,
     delete_user,
     verify_captcha,
@@ -53,16 +74,22 @@ from app.models import (
     CreateRouteRequest,
     CreatePricingRequest,
     CreateWeatherRequest,
+    CustomsDocumentReviewRequest,
+    CustomsStatusUpdateRequest,
     LoginRequest,
     PasswordResetOtpRequest,
     PasswordResetRequest,
     PasswordResetOtpVerificationRequest,
     ProfileUpdateRequest,
+    StakeholderFeedbackRequest,
+    QuotationFeedbackRequest,
     PricingInput,
     QuotationRequest,
     QuoteRequest,
     RouteRequest,
     RouteInput,
+    RequestRevisionRequest,
+    QuotationResponseRequest,
     UpdateQuoteStatusRequest,
     UpdateShipmentStatusRequest,
     WeatherInput,
@@ -78,6 +105,86 @@ PASSWORD_RESET_MESSAGE = (
 
 class PasswordResetEmailConfigurationError(RuntimeError):
     pass
+
+
+def _is_prebooking_quote(quote: dict) -> bool:
+    return str(quote.get("shipment_status") or "Not booked").casefold() == "not booked"
+
+
+def _revise_quote_for_live_change(
+    quote: dict,
+    current_pricing: dict,
+    current_weather: dict,
+    *,
+    notify_customer: bool = True,
+):
+    previous_pricing = quote.get("pricing_snapshot")
+    price_changed = (
+        previous_pricing is None
+        or previous_pricing.get("pricing") != current_pricing.get("pricing")
+        or previous_pricing.get("quotation") != current_pricing.get("quotation")
+    )
+    margin_changed = (
+        previous_pricing is None
+        or previous_pricing.get("margin") != current_pricing.get("margin")
+    )
+    weather_changed = quote.get("weather_snapshot") != current_weather
+    changes = {
+        "price_changed": price_changed,
+        "margin_changed": margin_changed,
+        "weather_changed": weather_changed,
+    }
+    if not any(changes.values()):
+        return changes
+
+    original_data = {
+        "route_id": quote["route_id"],
+        "cargo_type": quote["cargo_type"],
+        "containers": quote["containers"],
+        "pricing": previous_pricing,
+        "weather": quote.get("weather_snapshot"),
+    }
+    updated_data = {
+        **original_data,
+        "pricing": current_pricing,
+        "weather": current_weather,
+    }
+    change_reason = (
+        "OTHER"
+        if weather_changed and (price_changed or margin_changed)
+        else "WEATHER_ALERT"
+        if weather_changed
+        else "PRICE_UPDATE"
+    )
+    admin_note = (
+        "Current pricing or weather conditions changed. Review and resubmit "
+        "the updated quotation before booking."
+    )
+    success = request_quotation_revision(
+        quotation_id=quote["id"],
+        original_data=original_data,
+        updated_data=updated_data,
+        change_reason=change_reason,
+        admin_note=admin_note,
+        alternative_options=[],
+        expires_at=(
+            datetime.now(timezone.utc) + timedelta(hours=24)
+        ).isoformat(),
+        admin_user_id=None,
+    )
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This quotation is already booked and cannot be repriced.",
+        )
+    if notify_customer:
+        _notify_users(
+            [quote["created_by"]],
+            "quotation_revision",
+            f"Quotation update required · Q-{quote['id']:04d}",
+            admin_note,
+        )
+    return changes
 
 
 @asynccontextmanager
@@ -126,7 +233,22 @@ app.add_middleware(
 route_agent = RouteAgent()
 pricing_agent = PricingAgent()
 weather_agent = WeatherAgent()
+customs_agent = CustomsAgent()
 quotation_service = QuotationService(route_agent, pricing_agent)
+CUSTOMS_DOCUMENT_STORAGE = Path(__file__).resolve().parent / "app" / "data" / "customs_uploads"
+CUSTOMS_DOCUMENT_MAX_BYTES = 10 * 1024 * 1024
+CUSTOMS_DOCUMENT_TYPES = {
+    "Commercial Invoice",
+    "Packing List",
+    "Certificate of Origin",
+    "Other Supporting Document",
+}
+CUSTOMS_DOCUMENT_FORMATS = {
+    ".pdf": ("application/pdf", lambda data: data.startswith(b"%PDF-")),
+    ".png": ("image/png", lambda data: data.startswith(b"\x89PNG\r\n\x1a\n")),
+    ".jpg": ("image/jpeg", lambda data: data.startswith(b"\xff\xd8\xff")),
+    ".jpeg": ("image/jpeg", lambda data: data.startswith(b"\xff\xd8\xff")),
+}
 
 
 def _start_session(request: Request, user: dict):
@@ -243,6 +365,46 @@ def _quote_response(
             containers=quote["containers"],
         )
 
+    snapshot = quote.get("pricing_snapshot")
+    weather_snapshot = quote.get("weather_snapshot")
+    selected_pricing = snapshot if snapshot is not None else pricing_result
+    live_weather = weather_agent.assess_weather(route["route_id"])
+    selected_weather = (
+        weather_snapshot if weather_snapshot is not None else live_weather
+    )
+    saved_base_freight = (
+        selected_pricing.get("pricing", {}).get("base_freight_usd")
+        if selected_pricing.get("status") == "success"
+        else None
+    )
+    base_freight = (
+        saved_base_freight
+        if saved_base_freight is not None
+        else route["base_freight_usd"]
+    )
+    status_aliases = {
+        "PENDING_APPROVAL": "Submitted",
+        "DRAFT": "Draft",
+        "SUBMITTED": "Submitted",
+        "UNDER_REVIEW": "Under Review",
+        "CHANGES_REQUESTED": "Changes Requested",
+        "REVISION_REQUIRED": "In Review",
+        "RESUBMITTED": "Resubmitted",
+        "APPROVED": "Approved",
+        "CANCELLED": "Rejected",
+        "REJECTED": "Rejected",
+    }
+    canonical_status = quote["status"].upper() if quote["status"] else "PENDING_APPROVAL"
+    canonical_status = {
+        "PENDING": "PENDING_APPROVAL",
+        "IN REVIEW": "REVISION_REQUIRED",
+        "DRAFT": "DRAFT",
+        "SUBMITTED": "SUBMITTED",
+        "UNDER REVIEW": "UNDER_REVIEW",
+        "CHANGES REQUESTED": "CHANGES_REQUESTED",
+        "VERIFIED": "RESUBMITTED",
+        "REJECTED": "CANCELLED",
+    }.get(canonical_status, canonical_status)
     response = {
         "id": quote["id"],
         "quote_number": f"Q-{quote['id']:04d}",
@@ -254,14 +416,28 @@ def _quote_response(
         "origin_port": route["origin_port"],
         "destination_port": route["destination_port"],
         "cargo_type": quote["cargo_type"],
+        "hs_code": quote.get("hs_code"),
+        "customs_status": quote.get("customs_status") or "PENDING_VERIFICATION",
+        "customs_status_comment": quote.get("customs_status_comment"),
+        "customs_status_updated_at": quote.get("customs_status_updated_at"),
         "containers": quote["containers"],
-        "status": quote["status"],
+        "status": status_aliases.get(canonical_status, canonical_status),
+        "status_label": status_aliases.get(canonical_status, canonical_status),
+        "canonical_status": canonical_status,
+        "version": quote.get("version", 1),
+        "change_reason": quote.get("change_reason"),
+        "alternative_options": quote.get("alternative_options") or [],
+        "expires_at": quote.get("expires_at"),
+        "review_url": f"/quotations/{quote['id']}/review",
         "shipment_status": quote["shipment_status"],
         "shipment_status_updated_at": quote["shipment_status_updated_at"],
+        "pricing_checked_at": quote.get("pricing_checked_at"),
+        "admin_comment": quote.get("admin_comment"),
         "created_at": quote["created_at"],
-        "base_freight_usd_per_container": route["base_freight_usd"],
+        "approved_at": quote.get("approved_at"),
+        "base_freight_usd_per_container": base_freight,
         "estimated_total_freight_usd": round(
-            route["base_freight_usd"] * quote["containers"], 2
+            base_freight * quote["containers"], 2
         ),
         "transit_days": route["transit_days"],
         "distance_nm": route["distance_nm"],
@@ -274,35 +450,96 @@ def _quote_response(
         "price_basis": route["price_basis"],
         "data_status": route["data_status"],
     }
-    response["weather"] = weather_agent.assess_weather(route["route_id"])
-    response["pricing_status"] = pricing_result["status"]
-    if pricing_result["status"] != "success":
+    response["original_data"] = quote.get("original_data")
+    response["updated_data"] = quote.get("updated_data")
+    response["weather"] = selected_weather
+    is_prebooking = _is_prebooking_quote(quote)
+    response["weather_changed"] = (
+        is_prebooking and weather_snapshot != live_weather
+    )
+    response["price_changed"] = (
+        is_prebooking
+        and snapshot is not None
+        and snapshot.get("pricing") != pricing_result.get("pricing")
+    )
+    response["margin_changed"] = (
+        is_prebooking
+        and snapshot is not None
+        and snapshot.get("margin") != pricing_result.get("margin")
+    )
+    response["pricing_status"] = selected_pricing["status"]
+    if selected_pricing["status"] != "success":
         response["pricing_error"] = (
-            pricing_result.get("message", "Pricing is unavailable for this route.")
+            selected_pricing.get(
+                "message",
+                "Pricing is unavailable for this route.",
+            )
             if include_pricing_details
             else "A final price is not available for this route."
         )
         return response
 
+    pricing = dict(selected_pricing["pricing"])
+    if "additional_charges_usd" not in pricing:
+        pricing["additional_charges_usd"] = (
+            pricing_agent.sum_additional_charges(pricing)
+        )
+
     response.update(
         {
-            "pricing": pricing_result["pricing"],
-            "margin": dict(pricing_result["margin"]),
-            "total_cost_usd": pricing_result["quotation"]["total_cost_usd"],
+            "pricing": pricing,
+            "margin": dict(selected_pricing["margin"]),
+            "total_cost_usd": selected_pricing["quotation"]["total_cost_usd"],
+            "total_additional_charges_usd": selected_pricing["quotation"].get(
+                "total_additional_charges_usd",
+                round(
+                    (
+                        pricing["demand_adjusted_cost_usd"]
+                        - pricing["base_freight_usd"]
+                    )
+                    * quote["containers"],
+                    2,
+                ),
+            ),
             "selling_price_per_container_usd": (
-                pricing_result["margin"]["selling_price_per_container_usd"]
+                selected_pricing["margin"]["selling_price_per_container_usd"]
             ),
             "total_quotation_usd": (
-                pricing_result["quotation"]["total_quotation_usd"]
+                selected_pricing["quotation"]["total_quotation_usd"]
             ),
         }
     )
     response["margin"].pop("profit_per_container_usd", None)
     if include_pricing_details:
         response["total_profit_usd"] = (
-            pricing_result["quotation"]["total_profit_usd"]
+            selected_pricing["quotation"]["total_profit_usd"]
         )
+        response["original_pricing"] = snapshot
+        response["live_pricing"] = pricing_result
     return response
+
+
+def _customer_pricing_summary(pricing_result):
+    if pricing_result is None:
+        return None
+    return {
+        "base_freight_usd": pricing_result["pricing"]["base_freight_usd"],
+        "fuel_surcharge_usd": pricing_result["pricing"]["fuel_surcharge_usd"],
+        "port_charge_usd": pricing_result["pricing"]["port_charge_usd"],
+        "risk_surcharge_usd": pricing_result["pricing"]["risk_surcharge_usd"],
+        "demand_adjusted_cost_usd": (
+            pricing_result["pricing"]["demand_adjusted_cost_usd"]
+        ),
+        "target_margin_percent": (
+            pricing_result["margin"]["target_margin_percent"]
+        ),
+        "selling_price_per_container_usd": (
+            pricing_result["margin"]["selling_price_per_container_usd"]
+        ),
+        "total_quotation_usd": (
+            pricing_result["quotation"]["total_quotation_usd"]
+        ),
+    }
 
 
 def _notify_users(user_ids: list[int], kind: str, title: str, message: str):
@@ -615,6 +852,104 @@ def read_notification(
     return {"message": "Notification marked as read."}
 
 
+@app.post("/api/feedback", status_code=status.HTTP_201_CREATED)
+def submit_stakeholder_feedback(
+    payload: StakeholderFeedbackRequest,
+    user: dict = Depends(get_current_user),
+):
+    comment = payload.comment.strip()
+    if not comment:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Feedback comment cannot be blank.",
+        )
+    feedback = create_stakeholder_feedback(
+        user_id=user["id"],
+        rating=payload.rating,
+        comment=comment,
+    )
+    return {"feedback": feedback}
+
+
+@app.get("/api/feedback/me")
+def my_stakeholder_feedback(user: dict = Depends(get_current_user)):
+    return {"feedback": list_stakeholder_feedback(user_id=user["id"])}
+
+
+@app.get("/api/admin/feedback")
+def admin_stakeholder_feedback(_user: dict = Depends(get_current_admin)):
+    return {"feedback": list_stakeholder_feedback()}
+
+
+def _get_customer_quotation(quote_id: int, user_id: int):
+    return next(
+        (quote for quote in list_quotations(user_id) if quote["id"] == quote_id),
+        None,
+    )
+
+
+@app.get("/api/quotations/{quote_id}/feedback")
+def customer_quotation_feedback(
+    quote_id: int,
+    user: dict = Depends(get_current_user),
+):
+    quote = _get_customer_quotation(quote_id, user["id"])
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    can_submit = quote["status"] in {"APPROVED", "RESUBMITTED"}
+    return {
+        "feedback": get_quotation_feedback(quote_id, user_id=user["id"]),
+        "can_submit": can_submit,
+    }
+
+
+@app.post(
+    "/api/quotations/{quote_id}/feedback",
+    status_code=status.HTTP_201_CREATED,
+)
+def submit_quotation_feedback(
+    quote_id: int,
+    payload: QuotationFeedbackRequest,
+    user: dict = Depends(get_current_user),
+):
+    quote = _get_customer_quotation(quote_id, user["id"])
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    if quote["status"] not in {"APPROVED", "RESUBMITTED"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Feedback is available after an administrator verifies the quotation.",
+        )
+    comment = payload.comment.strip()
+    if not comment:
+        raise HTTPException(
+            status_code=422,
+            detail="Feedback comment cannot be blank.",
+        )
+    feedback = create_quotation_feedback(
+        quotation_id=quote_id,
+        user_id=user["id"],
+        rating=payload.rating,
+        comment=comment,
+    )
+    if feedback is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Feedback has already been submitted for this quotation.",
+        )
+    return {"feedback": feedback}
+
+
+@app.get("/api/admin/quotations/{quote_id}/feedback")
+def admin_quotation_feedback(
+    quote_id: int,
+    _user: dict = Depends(get_current_admin),
+):
+    if not any(quote["id"] == quote_id for quote in list_quotations()):
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    return {"feedback": get_quotation_feedback(quote_id)}
+
+
 @app.patch("/api/auth/profile")
 def edit_profile(
     payload: ProfileUpdateRequest,
@@ -638,7 +973,54 @@ def logout(request: Request, _user: dict = Depends(get_current_user)):
 @app.get("/api/routes")
 def list_routes(user: dict = Depends(get_current_user)):
     routes = []
+    recommendation_by_pair = {}
     for route in route_agent.list_routes():
+        pair_key = (
+            route["origin"].strip().lower(),
+            route["destination"].strip().lower(),
+        )
+        if pair_key not in recommendation_by_pair:
+            recommendation_by_pair[pair_key] = route_agent.analyze_route(
+                origin=route["origin"],
+                destination=route["destination"],
+                cargo_type="General",
+                containers=1,
+            )
+        route_analysis = recommendation_by_pair[pair_key]
+        recommendation = {
+            "recommendation_type": "Alternative",
+            "recommendation_rank": None,
+            "route_score": None,
+            "score_breakdown": None,
+        }
+        if route_analysis["status"] == "success":
+            if route["route_id"] == route_analysis["recommended_route"]:
+                recommendation.update(
+                    {
+                        "recommendation_type": "Recommended",
+                        "recommendation_rank": 1,
+                        "route_score": route_analysis["route_score"],
+                        "score_breakdown": route_analysis["score_breakdown"],
+                    }
+                )
+            else:
+                alternative = next(
+                    (
+                        item
+                        for item in route_analysis["alternatives"]
+                        if item["route_id"] == route["route_id"]
+                    ),
+                    None,
+                )
+                if alternative is not None:
+                    recommendation.update(
+                        {
+                            "recommendation_rank": alternative["rank"],
+                            "route_score": alternative["route_score"],
+                            "score_breakdown": alternative["score_breakdown"],
+                        }
+                    )
+
         pricing_result = quotation_service.price_route(
             route_id=route["route_id"],
             base_freight=route["base_freight_usd"],
@@ -647,6 +1029,7 @@ def list_routes(user: dict = Depends(get_current_user)):
         priced_route = {
             **route,
             "pricing_status": pricing_result["status"],
+            **recommendation,
         }
         if pricing_result["status"] == "success":
             priced_route.update(
@@ -945,6 +1328,20 @@ def analyze_route(
     return route_result
 
 
+@app.get("/api/quotations/{quote_id}/review")
+def get_quotation_review(
+    quote_id: int,
+    user: dict = Depends(get_current_user),
+):
+    quote = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    return {"quotation": _quote_response(quote)}
+
+
 @app.get("/api/quotations")
 def customer_quotations(user: dict = Depends(get_current_user)):
     return {
@@ -1015,6 +1412,9 @@ def request_quotation(
         route_id=route["route_id"],
         cargo_type=payload.cargo_type,
         containers=payload.containers,
+        hs_code=payload.hs_code,
+        pricing_snapshot=pricing_result,
+        weather_snapshot=weather_agent.assess_weather(route["route_id"]),
     )
     quote = next(
         quote
@@ -1164,6 +1564,7 @@ def admin_delete_user(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="You cannot delete your own administrator account.",
         )
+    document_storage_keys = list_customs_document_storage_keys(user_id)
     if supabase_auth.is_configured():
         local_user = next(
             (user for user in list_users() if user["id"] == user_id),
@@ -1182,6 +1583,15 @@ def admin_delete_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found.",
         )
+    for storage_key in document_storage_keys:
+        stored_file = (CUSTOMS_DOCUMENT_STORAGE / storage_key).resolve()
+        if stored_file.parent == CUSTOMS_DOCUMENT_STORAGE.resolve():
+            try:
+                stored_file.unlink(missing_ok=True)
+            except OSError:
+                logger.exception(
+                    "Could not remove private customs document after account deletion."
+                )
     return {"message": "User deleted successfully."}
 
 
@@ -1239,9 +1649,41 @@ def admin_update_quotation_status(
     payload: UpdateQuoteStatusRequest,
     _user: dict = Depends(get_current_admin),
 ):
-    valid_statuses = {"Pending", "In Review", "Approved", "Verified", "Rejected"}
+    valid_statuses = {
+        "PENDING_APPROVAL",
+        "REVISION_REQUIRED",
+        "DRAFT",
+        "SUBMITTED",
+        "UNDER_REVIEW",
+        "CHANGES_REQUESTED",
+        "APPROVED",
+        "CANCELLED",
+        "REJECTED",
+    }
+    display_statuses = {
+        "PENDING_APPROVAL": "Pending",
+        "REVISION_REQUIRED": "In Review",
+        "CHANGES_REQUESTED": "Changes Requested",
+        "APPROVED": "Approved",
+        "CANCELLED": "Rejected",
+        "REJECTED": "Rejected",
+        "SUBMITTED": "Submitted",
+        "UNDER_REVIEW": "Under Review",
+        "DRAFT": "Draft",
+    }
+    alias_statuses = {
+        "pending": "PENDING_APPROVAL",
+        "draft": "DRAFT",
+        "submitted": "SUBMITTED",
+        "under review": "UNDER_REVIEW",
+        "changes requested": "CHANGES_REQUESTED",
+        "in review": "REVISION_REQUIRED",
+        "approved": "APPROVED",
+        "rejected": "CANCELLED",
+        "cancelled": "CANCELLED",
+    }
     raw_status = payload.status.strip()
-    match = next((s for s in valid_statuses if s.lower() == raw_status.lower()), None)
+    match = raw_status.upper() if raw_status.upper() in valid_statuses else alias_statuses.get(raw_status.lower())
     if not match:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1252,7 +1694,69 @@ def admin_update_quotation_status(
         (quote for quote in list_quotations() if quote["id"] == quote_id),
         None,
     )
-    success = update_quotation_status(quote_id, match)
+    if previous_quote is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Quotation not found.",
+        )
+
+    if match == "APPROVED" and _is_prebooking_quote(previous_quote):
+        route = route_agent.get_route(previous_quote["route_id"])
+        if route is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Route {previous_quote['route_id']} is no longer available.",
+            )
+        current_pricing = quotation_service.price_route(
+            route_id=route["route_id"],
+            base_freight=route["base_freight_usd"],
+            containers=previous_quote["containers"],
+        )
+        if current_pricing["status"] != "success":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=current_pricing.get(
+                    "message",
+                    "Pricing is unavailable for this route.",
+                )
+            )
+        current_weather = weather_agent.assess_weather(route["route_id"])
+        changes = _revise_quote_for_live_change(
+            previous_quote,
+            current_pricing,
+            current_weather,
+        )
+        if any(changes.values()):
+            updated_quote = next(
+                (q for q in list_quotations() if q["id"] == quote_id),
+                None,
+            )
+            if updated_quote is None:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Quotation price changed but could not be reloaded.",
+                )
+            return {
+                "message": (
+                    "Price or weather changed since submission. The quotation "
+                    "needs customer review and resubmission before booking."
+                ),
+                **changes,
+                "quotation": {
+                    **_quote_response(
+                        updated_quote,
+                        current_pricing,
+                        include_pricing_details=True,
+                    ),
+                    **changes,
+                },
+            }
+
+    success = update_quotation_status(
+        quote_id,
+        match,
+        payload.admin_comment,
+    )
     if not success:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1270,14 +1774,604 @@ def admin_update_quotation_status(
             [previous_quote["created_by"]],
             "quotation",
             f"Quote status · Q-{quote_id:04d}",
-            f"New status: {match}.",
+            f"New status: {display_statuses.get(match, match)}.",
+        )
+    if (
+        payload.admin_comment
+        and previous_quote.get("admin_comment") != payload.admin_comment
+    ):
+        _notify_users(
+            [previous_quote["created_by"]],
+            "quotation",
+            f"Admin review message · Q-{quote_id:04d}",
+            payload.admin_comment,
         )
     return {
         "message": f"Quotation status updated to {match}",
+        "price_changed": False,
         "quotation": _quote_response(
             updated_quote,
             None,
             include_pricing_details=True,
+        ),
+    }
+
+
+@app.get("/api/admin/quotations/{quote_id}/customs-assessment")
+def admin_customs_assessment(
+    quote_id: int,
+    _admin: dict = Depends(get_current_admin),
+):
+    assessment = customs_agent.validate_customs(quote_id)
+    if assessment["status"] == "not_found":
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    return {"assessment": assessment}
+
+
+@app.patch("/api/admin/quotations/{quote_id}/customs-status")
+def admin_update_customs_status(
+    quote_id: int,
+    payload: CustomsStatusUpdateRequest,
+    admin: dict = Depends(get_current_admin),
+):
+    quote = next(
+        (item for item in list_quotations() if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+
+    assessment = customs_agent.validate_customs(quote_id)
+    if assessment["pending_documents"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Review all uploaded documents before setting the customs status.",
+        )
+    if assessment["missing_documents"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Upload and approve the required Commercial Invoice and "
+                "Packing List before setting the customs status. Missing: "
+                f"{', '.join(assessment['missing_documents'])}."
+            ),
+        )
+    comment = payload.comment.strip()
+    if payload.status in {"WARNING", "RESTRICTED"} and not comment:
+        raise HTTPException(
+            status_code=422,
+            detail="Add an explanation for Warning or Restricted customs status.",
+        )
+
+    if not update_quotation_customs_status(
+        quote_id,
+        payload.status,
+        comment,
+        admin["id"],
+    ):
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    updated_quote = next(
+        (item for item in list_quotations() if item["id"] == quote_id),
+        None,
+    )
+    if updated_quote is None:
+        raise HTTPException(
+            status_code=500,
+            detail="Customs status was updated but the quotation could not be reloaded.",
+        )
+
+    label = payload.status.title()
+    notification_message = f"Customs status: {label}."
+    if comment:
+        notification_message = f"{notification_message} {comment}"
+    _notify_users(
+        [quote["created_by"]],
+        "quotation",
+        f"Customs status · Q-{quote_id:04d}",
+        notification_message,
+    )
+    return {
+        "message": f"Customs status updated to {label}.",
+        "quotation": _quote_response(
+            updated_quote,
+            include_pricing_details=True,
+        ),
+        "customs_assessment": customs_agent.validate_customs(quote_id),
+    }
+
+
+@app.post("/api/admin/quotations/{quote_id}/revision")
+def admin_request_quotation_revision(
+    quote_id: int,
+    payload: RequestRevisionRequest,
+    admin: dict = Depends(get_current_admin),
+):
+    quote = next(
+        (item for item in list_quotations() if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    if not _is_prebooking_quote(quote):
+        raise HTTPException(
+            status_code=409,
+            detail="Booked or past quotations cannot be revised.",
+        )
+
+    route = route_agent.get_route(quote["route_id"])
+    if route is None:
+        raise HTTPException(status_code=409, detail="Route is no longer available.")
+
+    updated_pricing = quotation_service.price_route(
+        route_id=route["route_id"],
+        base_freight=route["base_freight_usd"],
+        containers=quote["containers"],
+    )
+    if updated_pricing["status"] != "success":
+        raise HTTPException(
+            status_code=422,
+            detail=updated_pricing.get("message", "Pricing is unavailable."),
+        )
+    if payload.line_items:
+        for key, value in payload.line_items.items():
+            if key in updated_pricing["pricing"] and isinstance(value, (int, float)):
+                updated_pricing["pricing"][key] = float(value)
+        updated_pricing["quotation"]["total_quotation_usd"] = (
+            updated_pricing["margin"]["selling_price_per_container_usd"]
+            * quote["containers"]
+        )
+
+    updated_weather = weather_agent.assess_weather(route["route_id"])
+    original_data = {
+        "route_id": quote["route_id"],
+        "cargo_type": quote["cargo_type"],
+        "containers": quote["containers"],
+        "pricing": quote.get("pricing_snapshot"),
+        "weather": quote.get("weather_snapshot"),
+    }
+    updated_data = {
+        "route_id": quote["route_id"],
+        "cargo_type": quote["cargo_type"],
+        "containers": quote["containers"],
+        "pricing": updated_pricing,
+        "weather": updated_weather,
+    }
+    alternatives = [option.model_dump(exclude_none=True) for option in payload.alternative_options]
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(hours=payload.expires_hours)
+    ).isoformat()
+    success = request_quotation_revision(
+        quotation_id=quote_id,
+        original_data=original_data,
+        updated_data=updated_data,
+        change_reason=payload.change_reason,
+        admin_note=payload.admin_note,
+        alternative_options=alternatives,
+        expires_at=expires_at,
+        admin_user_id=admin["id"],
+    )
+    if not success:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+
+    updated_quote = next(
+        (item for item in list_quotations() if item["id"] == quote_id),
+        None,
+    )
+    _notify_users(
+        [quote["created_by"]],
+        "quotation_revision",
+        f"Quotation revision required · Q-{quote_id:04d}",
+        f"{payload.change_reason}: {payload.admin_note} Review: /quotations/{quote_id}/review",
+    )
+    return {
+        "message": "Revision sent to the customer.",
+        "quotation": _quote_response(
+            updated_quote,
+            updated_pricing,
+            include_pricing_details=True,
+        ),
+    }
+
+
+@app.post("/api/quotations/{quote_id}/respond")
+def customer_respond_to_revision(
+    quote_id: int,
+    payload: QuotationResponseRequest,
+    user: dict = Depends(get_current_user),
+):
+    quote = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    if not _is_prebooking_quote(quote):
+        raise HTTPException(
+            status_code=409,
+            detail="Booked or past quotations cannot be resubmitted.",
+        )
+    canonical = quote["status"].upper()
+    if canonical not in {
+        "REVISION_REQUIRED",
+        "CHANGES_REQUESTED",
+        "IN REVIEW",
+        "CHANGES REQUESTED",
+    }:
+        raise HTTPException(status_code=409, detail="This quotation is not awaiting revision.")
+    if quote.get("expires_at"):
+        try:
+            expires = datetime.fromisoformat(str(quote["expires_at"]).replace("Z", "+00:00"))
+            if expires <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=410, detail="The revision window has expired.")
+        except HTTPException:
+            raise
+        except ValueError:
+            pass
+
+    if payload.action == "CANCEL":
+        success = update_quotation_status(quote_id, "CANCELLED", "Cancelled by customer")
+        message = "Quotation cancelled."
+    else:
+        selected = None
+        if payload.action == "SELECT_ALTERNATIVE":
+            options = quote.get("alternative_options") or []
+            if payload.alternative_index is None or payload.alternative_index >= len(options):
+                raise HTTPException(status_code=422, detail="A valid alternative option is required.")
+            selected = options[payload.alternative_index]
+        route_id = (
+            payload.route_id
+            or (selected or {}).get("route_id")
+            or quote["route_id"]
+        )
+        cargo_type = payload.cargo_type or quote["cargo_type"]
+        containers = payload.containers or quote["containers"]
+        route = route_agent.get_route(route_id)
+        if route is None:
+            raise HTTPException(status_code=422, detail="The selected route is not available.")
+        pricing = quotation_service.price_route(
+            route_id=route_id,
+            base_freight=route["base_freight_usd"],
+            containers=containers,
+        )
+        if pricing["status"] != "success":
+            raise HTTPException(
+                status_code=422,
+                detail=pricing.get("message", "Pricing is unavailable for the selected route."),
+            )
+        weather = weather_agent.assess_weather(route_id)
+        updated_data = {
+            "route_id": route_id,
+            "cargo_type": cargo_type,
+            "containers": containers,
+            "pricing": pricing,
+            "weather": weather,
+        }
+        if selected is not None:
+            updated_data["selected_alternative"] = selected
+        success = respond_to_quotation_revision(
+            quotation_id=quote_id,
+            route_id=route_id,
+            cargo_type=cargo_type,
+            containers=containers,
+            pricing_snapshot=pricing,
+            weather_snapshot=weather,
+            updated_data=updated_data,
+            selected_alternative=selected,
+        )
+        message = "Your revised quotation was submitted for final approval."
+    if not success:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+
+    updated = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    _notify_admins(
+        "quotation",
+        f"Quotation response · Q-{quote_id:04d}",
+        f"{quote['customer_name']} · {message}",
+    )
+    return {
+        "message": message,
+        "quotation": _quote_response(updated),
+    }
+
+
+@app.post("/api/admin/quotations/{quote_id}/recheck")
+def admin_recheck_quotation(
+    quote_id: int,
+    _user: dict = Depends(get_current_admin),
+):
+    quote = next(
+        (item for item in list_quotations() if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Quotation not found.",
+        )
+    if not _is_prebooking_quote(quote):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booked or past quotations keep their original price and weather.",
+        )
+
+    route = route_agent.get_route(quote["route_id"])
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Route {quote['route_id']} is no longer available.",
+        )
+    current_pricing = quotation_service.price_route(
+        route_id=route["route_id"],
+        base_freight=route["base_freight_usd"],
+        containers=quote["containers"],
+    )
+    if current_pricing["status"] != "success":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=current_pricing.get(
+                "message",
+                "Pricing is unavailable for this route.",
+            ),
+        )
+
+    current_weather = weather_agent.assess_weather(route["route_id"])
+    changes = _revise_quote_for_live_change(
+        quote,
+        current_pricing,
+        current_weather,
+    )
+    updated_quote = quote
+    if any(changes.values()):
+        updated_quote = next(
+            (item for item in list_quotations() if item["id"] == quote_id),
+            None,
+        )
+        if updated_quote is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Quotation was rechecked but could not be reloaded.",
+            )
+    quotation_response = _quote_response(
+        updated_quote,
+        current_pricing,
+        include_pricing_details=True,
+    )
+    quotation_response.update(changes)
+    return {
+        "message": (
+            "Current changes require customer review and resubmission before booking."
+            if any(changes.values())
+            else "Price and weather are unchanged. Ready for review."
+        ),
+        **changes,
+        "quotation": quotation_response,
+    }
+
+
+@app.post("/api/quotations/{quote_id}/recheck")
+def customer_recheck_quotation(
+    quote_id: int,
+    user: dict = Depends(get_current_user),
+):
+    quote = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Quotation not found.",
+        )
+    if not _is_prebooking_quote(quote):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booked or past quotations keep their original price and weather.",
+        )
+
+    route = route_agent.get_route(quote["route_id"])
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Route {quote['route_id']} is no longer available.",
+        )
+    current_pricing = quotation_service.price_route(
+        route_id=route["route_id"],
+        base_freight=route["base_freight_usd"],
+        containers=quote["containers"],
+    )
+    if current_pricing["status"] != "success":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=current_pricing.get(
+                "message",
+                "Pricing is unavailable for this route.",
+            ),
+        )
+    current_weather = weather_agent.assess_weather(route["route_id"])
+    original = quote.get("pricing_snapshot")
+    changes = _revise_quote_for_live_change(
+        quote,
+        current_pricing,
+        current_weather,
+        notify_customer=False,
+    )
+    updated_quote = quote
+    if any(changes.values()):
+        updated_quote = next(
+            (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+            None,
+        )
+        if updated_quote is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Quotation was rechecked but could not be reloaded.",
+            )
+    response = _quote_response(
+        updated_quote,
+        current_pricing,
+        include_pricing_details=False,
+    )
+    response.update(changes)
+    response["live_pricing_summary"] = _customer_pricing_summary(current_pricing)
+    response["original_pricing_summary"] = _customer_pricing_summary(original)
+    response["live_weather"] = current_weather
+    return {
+        "message": (
+            "Changes found. Review and resubmit the updated quotation before booking."
+            if any(changes.values())
+            else "Latest price and weather checked. No changes were found."
+        ),
+        "quotation": response,
+    }
+
+
+@app.post("/api/quotations/recheck-all")
+def customer_recheck_all_quotations(
+    user: dict = Depends(get_current_user),
+):
+    quotations = list_quotations(user["id"])
+    changed = []
+    unchanged = []
+    skipped = 0
+    for quote in quotations:
+        if not _is_prebooking_quote(quote):
+            skipped += 1
+            continue
+        route = route_agent.get_route(quote["route_id"])
+        if route is None:
+            continue
+        current_pricing = quotation_service.price_route(
+            route_id=route["route_id"],
+            base_freight=route["base_freight_usd"],
+            containers=quote["containers"],
+        )
+        if current_pricing["status"] != "success":
+            continue
+        current_weather = weather_agent.assess_weather(route["route_id"])
+        original_pricing = quote.get("pricing_snapshot")
+        changes = _revise_quote_for_live_change(
+            quote,
+            current_pricing,
+            current_weather,
+            notify_customer=False,
+        )
+        updated_quote = quote
+        if any(changes.values()):
+            updated_quote = next(
+                (item for item in list_quotations(user["id"]) if item["id"] == quote["id"]),
+                None,
+            )
+            if updated_quote is None:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="A quotation was rechecked but could not be reloaded.",
+                )
+        response = _quote_response(
+            updated_quote,
+            current_pricing,
+            include_pricing_details=False,
+        )
+        response.update(changes)
+        response["live_pricing_summary"] = _customer_pricing_summary(current_pricing)
+        response["original_pricing_summary"] = _customer_pricing_summary(
+            original_pricing
+        )
+        response["live_weather"] = current_weather
+        if any(changes.values()):
+            changed.append(response)
+        else:
+            unchanged.append(response)
+
+    return {
+        "changed_count": len(changed),
+        "unchanged_count": len(unchanged),
+        "skipped_count": skipped,
+        "changed_quotations": changed,
+        "unchanged_quotations": unchanged,
+    }
+
+
+@app.post("/api/quotations/{quote_id}/resubmit")
+def customer_resubmit_quotation(
+    quote_id: int,
+    user: dict = Depends(get_current_user),
+):
+    quote = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Quotation not found.",
+        )
+    if not _is_prebooking_quote(quote):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booked or past quotations cannot be resubmitted.",
+        )
+
+    route = route_agent.get_route(quote["route_id"])
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Route {quote['route_id']} is no longer available.",
+        )
+    current_pricing = quotation_service.price_route(
+        route_id=route["route_id"],
+        base_freight=route["base_freight_usd"],
+        containers=quote["containers"],
+    )
+    if current_pricing["status"] != "success":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=current_pricing.get(
+                "message",
+                "Pricing is unavailable for this route.",
+            ),
+        )
+    current_weather = weather_agent.assess_weather(route["route_id"])
+    new_quote_id = create_quotation(
+        user_id=user["id"],
+        customer_name=quote["customer_name"],
+        route_id=route["route_id"],
+        cargo_type=quote["cargo_type"],
+        containers=quote["containers"],
+        hs_code=quote.get("hs_code"),
+        pricing_snapshot=current_pricing,
+        weather_snapshot=current_weather,
+    )
+    mark_quotation_resubmitted(quote_id)
+    new_quote = next(
+        item
+        for item in list_quotations(user["id"])
+        if item["id"] == new_quote_id
+    )
+    old_quote = next(
+        item
+        for item in list_quotations(user["id"])
+        if item["id"] == quote_id
+    )
+    _notify_admins(
+        "quotation",
+        f"Quotation resubmitted · Q-{new_quote_id:04d}",
+        f"{route['origin']} → {route['destination']} · "
+        f"{quote['cargo_type']} · {quote['containers']} containers.",
+    )
+    return {
+        "message": "Quotation resubmitted with the latest price and weather.",
+        "old_quotation": _quote_response(
+            old_quote,
+            current_pricing,
+            include_pricing_details=False,
+        ),
+        "quotation": _quote_response(
+            new_quote,
+            current_pricing,
+            include_pricing_details=False,
         ),
     }
 
@@ -1311,11 +2405,67 @@ def admin_update_shipment_status(
         (quote for quote in list_quotations() if quote["id"] == quote_id),
         None,
     )
-    success = update_shipment_status(quote_id, match)
-    if not success:
+    if previous_quote is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Quotation not found.",
+        )
+    if match == "Booked" and previous_quote["status"].upper() != "APPROVED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Approve and confirm the latest quotation before booking.",
+        )
+
+    status_order = {value: index for index, value in enumerate(valid_statuses)}
+    previous_shipment_status = previous_quote["shipment_status"]
+    if status_order[match] < status_order.get(previous_shipment_status, 0):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Shipment status cannot move backwards; booked quotations stay locked.",
+        )
+    if match == "Booked" and _is_prebooking_quote(previous_quote):
+        route = route_agent.get_route(previous_quote["route_id"])
+        if route is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Route {previous_quote['route_id']} is no longer available.",
+            )
+        current_pricing = quotation_service.price_route(
+            route_id=route["route_id"],
+            base_freight=route["base_freight_usd"],
+            containers=previous_quote["containers"],
+        )
+        if current_pricing["status"] != "success":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=current_pricing.get(
+                    "message",
+                    "Pricing is unavailable for this route.",
+                ),
+            )
+        changes = _revise_quote_for_live_change(
+            previous_quote,
+            current_pricing,
+            weather_agent.assess_weather(route["route_id"]),
+        )
+        if any(changes.values()):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Price or weather changed. The customer must review and "
+                    "resubmit the updated quotation before booking."
+                ),
+            )
+
+    success = update_shipment_status(
+        quote_id,
+        match,
+        previous_shipment_status,
+    )
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Shipment status changed concurrently. Refresh and try again.",
         )
 
     updated_quote = next((q for q in list_quotations() if q["id"] == quote_id), None)
@@ -1386,3 +2536,235 @@ def generate_quotation(
 @app.get("/api/weather/{route_id}")
 def assess_weather(route_id: str):
     return weather_agent.assess_weather(route_id=route_id)
+
+@app.get("/api/quotations/{quote_id}/customs-documents")
+def customer_customs_documents(
+    quote_id: int,
+    user: dict = Depends(get_current_user),
+):
+    quote = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    return {
+        "documents": list_customs_documents(
+            quotation_id=quote_id,
+            user_id=user["id"],
+        )
+    }
+
+
+@app.post("/api/quotations/{quote_id}/customs-documents", status_code=201)
+async def upload_customs_document(
+    quote_id: int,
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    if user["role"] not in {"user", "admin"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only customers and administrators can upload customs documents.",
+        )
+    quotation_list = (
+        list_quotations()
+        if user["role"] == "admin"
+        else list_quotations(user["id"])
+    )
+    quote = next(
+        (item for item in quotation_list if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+
+    document_type = request.headers.get("x-document-type", "").strip()
+    if document_type not in CUSTOMS_DOCUMENT_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail="Select a valid customs document type.",
+        )
+    raw_filename = unquote(request.headers.get("x-file-name", "").strip())
+    filename = raw_filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not filename or len(filename) > 180 or "\x00" in filename:
+        raise HTTPException(status_code=422, detail="Provide a valid file name.")
+    extension = Path(filename).suffix.lower()
+    allowed_format = CUSTOMS_DOCUMENT_FORMATS.get(extension)
+    if allowed_format is None:
+        raise HTTPException(
+            status_code=415,
+            detail="Upload a PDF, PNG, or JPEG document.",
+        )
+    expected_content_type, signature_check = allowed_format
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+    if content_type != expected_content_type:
+        raise HTTPException(
+            status_code=415,
+            detail="The file extension and content type do not match.",
+        )
+
+    declared_size = request.headers.get("content-length")
+    if declared_size:
+        try:
+            if int(declared_size) > CUSTOMS_DOCUMENT_MAX_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Documents must be 10 MB or smaller.",
+                )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid content length.",
+            ) from error
+
+    CUSTOMS_DOCUMENT_STORAGE.mkdir(parents=True, exist_ok=True)
+    storage_key = f"{uuid4().hex}{extension}"
+    temporary_path = CUSTOMS_DOCUMENT_STORAGE / f".{storage_key}.part"
+    stored_path = CUSTOMS_DOCUMENT_STORAGE / storage_key
+    total_size = 0
+    signature = bytearray()
+    try:
+        with temporary_path.open("xb") as document_file:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total_size += len(chunk)
+                if total_size > CUSTOMS_DOCUMENT_MAX_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Documents must be 10 MB or smaller.",
+                    )
+                if len(signature) < 16:
+                    signature.extend(chunk[: 16 - len(signature)])
+                document_file.write(chunk)
+        if total_size == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+        if not signature_check(bytes(signature)):
+            raise HTTPException(
+                status_code=415,
+                detail="The file content does not match a supported document format.",
+            )
+        os.replace(temporary_path, stored_path)
+        document_id = create_customs_document(
+            quote_id,
+            quote["created_by"],
+            document_type,
+            filename,
+            storage_key,
+            expected_content_type,
+            total_size,
+        )
+        if document_id is None:
+            stored_path.unlink(missing_ok=True)
+            raise HTTPException(
+                status_code=409,
+                detail="This document is already awaiting review or has been approved.",
+            )
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        stored_path.unlink(missing_ok=True)
+        raise
+
+    if user["role"] == "admin":
+        _notify_users(
+            [quote["created_by"]],
+            "customs_document",
+            f"Document added · Q-{quote_id:04d}",
+            f"Your administrator added {document_type} to your quotation.",
+        )
+    else:
+        _notify_admins(
+            "customs_document",
+            f"Customs document uploaded · Q-{quote_id:04d}",
+            f"{quote['customer_name']} uploaded {document_type} for administrator review.",
+        )
+    documents = list_customs_documents(
+        quotation_id=quote_id,
+        user_id=quote["created_by"],
+    )
+    uploaded = next(item for item in documents if item["id"] == document_id)
+    return {"document": uploaded}
+
+
+@app.get("/api/admin/customs-documents")
+def admin_customs_documents(
+    quotation_id: int | None = None,
+    _user: dict = Depends(get_current_admin),
+):
+    return {"documents": list_customs_documents(quotation_id=quotation_id)}
+
+
+@app.get("/api/customs-documents/{document_id}/download")
+def download_customs_document(
+    document_id: int,
+    user: dict = Depends(get_current_user),
+):
+    document = get_customs_document(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if user["role"] != "admin" and document["user_id"] != user["id"]:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    file_path = (CUSTOMS_DOCUMENT_STORAGE / document["storage_key"]).resolve()
+    if file_path.parent != CUSTOMS_DOCUMENT_STORAGE.resolve() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Document file not found.")
+    return FileResponse(
+        file_path,
+        media_type=document["content_type"],
+        filename=document["original_filename"],
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.patch("/api/admin/customs-documents/{document_id}/review")
+def admin_review_customs_document(
+    document_id: int,
+    payload: CustomsDocumentReviewRequest,
+    admin: dict = Depends(get_current_admin),
+):
+    document = get_customs_document(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if payload.status == "REJECTED" and not payload.comment.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Add a reason when rejecting a document.",
+        )
+    success = review_customs_document(
+        document_id,
+        admin["id"],
+        payload.status,
+        payload.comment.strip(),
+    )
+    if not success:
+        raise HTTPException(
+            status_code=409,
+            detail="This document has already been reviewed.",
+        )
+
+    status_label = "approved" if payload.status == "APPROVED" else "rejected"
+    _notify_users(
+        [document["user_id"]],
+        "customs_document",
+        f"Customs document {status_label} · Q-{document['quotation_id']:04d}",
+        (
+            f"{document['document_type']} was {status_label}."
+            + (f" Admin note: {payload.comment.strip()}" if payload.comment.strip() else "")
+        ),
+    )
+    return {
+        "message": f"Document {status_label}.",
+        "document": next(
+            item
+            for item in list_customs_documents(
+                quotation_id=document["quotation_id"],
+                user_id=document["user_id"],
+            )
+            if item["id"] == document_id
+        ),
+        "history": list_customs_document_reviews(document_id),
+    }

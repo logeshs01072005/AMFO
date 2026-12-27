@@ -41,26 +41,45 @@ class RouteAgent:
             "routes.csv",
         )
         self.dataset_path = dataset_path or default_dataset_path
-        self.routes = pd.read_csv(self.dataset_path)
+        self.routes = self._read_routes()
+        self._routes_file_signature = self._current_file_signature()
 
-        missing_columns = set(self.REQUIRED_COLUMNS).difference(self.routes.columns)
+    def _read_routes(self):
+        routes = pd.read_csv(
+            self.dataset_path,
+            dtype={"route_id": str},
+        )
+        missing_columns = set(self.REQUIRED_COLUMNS).difference(routes.columns)
         if missing_columns:
             missing = ", ".join(sorted(missing_columns))
             raise ValueError(f"Routes CSV is missing required columns: {missing}")
+        return routes
+
+    def _current_file_signature(self):
+        file_stat = os.stat(self.dataset_path)
+        return file_stat.st_mtime_ns, file_stat.st_size
+
+    def _reload_if_changed(self):
+        if self._current_file_signature() != self._routes_file_signature:
+            self.routes = self._read_routes()
+            self._routes_file_signature = self._current_file_signature()
 
     def list_routes(self):
+        self._reload_if_changed()
         return [
             self._serialize_route(route)
             for _, route in self.routes.iterrows()
         ]
 
     def get_route(self, route_id):
+        self._reload_if_changed()
         matches = self.routes[self.routes["route_id"] == route_id]
         if matches.empty:
             return None
         return self._serialize_route(matches.iloc[0])
 
     def add_route(self, route_data):
+        self._reload_if_changed()
         self._validate_route(route_data)
         if self.get_route(route_data["route_id"]) is not None:
             raise ValueError("A route with this ID already exists.")
@@ -78,6 +97,7 @@ class RouteAgent:
         return self.get_route(route_data["route_id"])
 
     def update_route(self, route_id, route_data):
+        self._reload_if_changed()
         if self.get_route(route_id) is None:
             return None
         self._validate_route(route_data, route_id)
@@ -103,6 +123,7 @@ class RouteAgent:
         return self.get_route(route_id)
 
     def delete_route(self, route_id):
+        self._reload_if_changed()
         if self.get_route(route_id) is None:
             return False
 
@@ -118,6 +139,7 @@ class RouteAgent:
         cargo_type,
         containers,
     ):
+        self._reload_if_changed()
         matching_routes = self.routes[
             (self.routes["origin"].str.lower() == origin.lower())
             & (self.routes["destination"].str.lower() == destination.lower())
@@ -277,6 +299,7 @@ class RouteAgent:
         try:
             routes.to_csv(temporary_path, index=False)
             os.replace(temporary_path, self.dataset_path)
+            self._routes_file_signature = self._current_file_signature()
         finally:
             if os.path.exists(temporary_path):
                 os.remove(temporary_path)

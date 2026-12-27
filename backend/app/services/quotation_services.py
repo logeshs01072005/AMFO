@@ -48,6 +48,9 @@ class QuotationService:
                 "fuel_surcharge_usd": pricing_result["fuel_surcharge_usd"],
                 "port_charge_usd": pricing_result["port_charge_usd"],
                 "risk_surcharge_usd": pricing_result["risk_surcharge_usd"],
+                "additional_charges_usd": (
+                    pricing_result["additional_charges_usd"]
+                ),
                 "operating_cost_usd": pricing_result["operating_cost_usd"],
                 "demand_factor": pricing_result["demand_factor"],
                 "demand_adjusted_cost_usd": (
@@ -67,6 +70,14 @@ class QuotationService:
                 ],
             },
             "quotation": {
+                "total_additional_charges_usd": round(
+                    (
+                        pricing_result["demand_adjusted_cost_usd"]
+                        - pricing_result["base_freight_usd"]
+                    )
+                    * containers,
+                    2,
+                ),
                 "total_cost_usd": round(total_cost, 2),
                 "total_profit_usd": round(total_profit, 2),
                 "total_quotation_usd": round(total_quotation, 2),

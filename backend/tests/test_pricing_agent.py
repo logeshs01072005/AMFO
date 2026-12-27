@@ -48,6 +48,7 @@ class PricingAgentTests(unittest.TestCase):
         self.assertEqual(updated["fuel_surcharge_usd"], 130)
         calculation = self.agent.calculate_pricing("R002", 1000)
         self.assertEqual(calculation["status"], "success")
+        self.assertEqual(calculation["additional_charges_usd"], 250)
         self.assertEqual(calculation["operating_cost_usd"], 1250)
         self.assertEqual(calculation["demand_adjusted_cost_usd"], 1375)
 

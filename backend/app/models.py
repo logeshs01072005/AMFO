@@ -55,10 +55,26 @@ class ProfileUpdateRequest(BaseModel):
     pincode: str | None = Field(default=None, max_length=20)
 
 
+class StakeholderFeedbackRequest(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(min_length=1, max_length=2000)
+
+
+class QuotationFeedbackRequest(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(min_length=1, max_length=2000)
+
+
 class QuoteRequest(BaseModel):
     route_id: str = Field(min_length=1, max_length=20)
     cargo_type: str = Field(min_length=1, max_length=100)
     containers: int = Field(ge=1, le=500)
+    hs_code: str | None = Field(
+        default=None,
+        min_length=6,
+        max_length=10,
+        pattern=r"^[0-9]{6,10}$",
+    )
     customer_name: str | None = Field(default=None, max_length=120)
     customer_user_id: int | None = Field(default=None, gt=0)
 
@@ -136,7 +152,41 @@ class CreateWeatherRequest(WeatherInput):
 
 class UpdateQuoteStatusRequest(BaseModel):
     status: str = Field(min_length=1, max_length=50)
+    admin_comment: str | None = Field(default=None, max_length=1000)
+
+
+class CustomsStatusUpdateRequest(BaseModel):
+    status: Literal["VALID", "WARNING", "RESTRICTED"]
+    comment: str = Field(default="", max_length=1000)
+
+
+class RevisionOption(BaseModel):
+    label: str = Field(min_length=1, max_length=160)
+    route_id: str | None = Field(default=None, max_length=20)
+    date: str | None = Field(default=None, max_length=40)
+    line_items: dict | None = None
+
+
+class RequestRevisionRequest(BaseModel):
+    change_reason: Literal["PRICE_UPDATE", "WEATHER_ALERT", "ROUTE_CHANGE", "OTHER"]
+    admin_note: str = Field(min_length=1, max_length=2000)
+    line_items: dict | None = None
+    alternative_options: list[RevisionOption] = Field(default_factory=list)
+    expires_hours: int = Field(default=24, ge=1, le=168)
+
+
+class QuotationResponseRequest(BaseModel):
+    action: Literal["ACCEPT", "SELECT_ALTERNATIVE", "CANCEL"]
+    alternative_index: int | None = Field(default=None, ge=0)
+    route_id: str | None = Field(default=None, min_length=1, max_length=20)
+    cargo_type: str | None = Field(default=None, min_length=1, max_length=100)
+    containers: int | None = Field(default=None, ge=1, le=500)
 
 
 class UpdateShipmentStatusRequest(BaseModel):
     status: str = Field(min_length=1, max_length=60)
+
+
+class CustomsDocumentReviewRequest(BaseModel):
+    status: Literal["APPROVED", "REJECTED"]
+    comment: str = Field(default="", max_length=1000)

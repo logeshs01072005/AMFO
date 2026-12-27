@@ -8,3 +8,4 @@ dist/
 .env
 .env.*
 !.env.example
+backend/app/data/customs_uploads/

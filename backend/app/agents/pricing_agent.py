@@ -188,6 +188,15 @@ class PricingAgent:
             if os.path.exists(temporary_path):
                 os.remove(temporary_path)
 
+    @staticmethod
+    def sum_additional_charges(pricing):
+        charge_keys = (
+            "fuel_surcharge_usd",
+            "port_charge_usd",
+            "risk_surcharge_usd",
+        )
+        return round(sum(float(pricing[key]) for key in charge_keys), 2)
+
     def calculate_pricing(self, route_id, base_freight):
         self._reload_if_changed()
         pricing_data = self.pricing[
@@ -219,6 +228,7 @@ class PricingAgent:
             "fuel_surcharge_usd": fuel_surcharge,
             "port_charge_usd": port_charge,
             "risk_surcharge_usd": risk_surcharge,
+            "additional_charges_usd": self.sum_additional_charges(pricing),
             "demand_factor": demand_factor,
             "operating_cost_usd": round(operating_cost, 2),
             "demand_adjusted_cost_usd": round(demand_adjusted_cost, 2),

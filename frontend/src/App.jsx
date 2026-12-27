@@ -1,10 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { jsPDF } from 'jspdf'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import amfoLogo from './assets/amfo-logo.png?inline'
+import amfoSeal from './assets/amfo-seal.png?inline'
+import amfoSignature from './assets/amfo-signature.png?inline'
 import ForgotPassword from './ForgotPassword'
+import { buildQuotationPdf } from './quotationPdf'
 import './App.css'
 
+const RouteMap = lazy(() => import('./RouteMap'))
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 const SUPPORT_EMAIL = 'amfosupport@gmail.com'
+const REQUIRED_SUPPORTING_DOCUMENT_TYPES = [
+  'Commercial Invoice',
+  'Packing List',
+]
+const SUPPORTING_DOCUMENT_TYPES = [
+  'Commercial Invoice',
+  'Packing List',
+  'Certificate of Origin',
+  'Other Supporting Document',
+]
+const CUSTOMS_STATUS_LABELS = {
+  PENDING_VERIFICATION: 'Pending Verification',
+  VALID: 'Valid',
+  WARNING: 'Warning',
+  RESTRICTED: 'Restricted',
+}
 const SHIPMENT_STATUSES = [
   'Not booked',
   'Booked',
@@ -13,6 +33,26 @@ const SHIPMENT_STATUSES = [
   'Arrived at destination port',
   'Delivered',
 ]
+
+function getTimeBasedWelcome(date) {
+  const hour = date.getHours()
+  if (hour < 12) {
+    return {
+      greeting: 'Good morning',
+      message: 'A new day brings fresh opportunities. Let’s move your freight forward.',
+    }
+  }
+  if (hour < 17) {
+    return {
+      greeting: 'Good afternoon',
+      message: 'You’re making progress. Keep your freight network moving smoothly.',
+    }
+  }
+  return {
+    greeting: 'Good evening',
+    message: 'Every step forward matters. Let’s keep your freight operations on track.',
+  }
+}
 
 async function apiRequest(path, options = {}) {
   let response
@@ -46,6 +86,45 @@ async function apiRequest(path, options = {}) {
   return data
 }
 
+async function uploadSupportingDocument(quoteId, documentType, file) {
+  const extension = file.name.toLowerCase().split('.').pop()
+  const contentType = file.type || ({
+    pdf: 'application/pdf',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+  }[extension] || '')
+  const response = await fetch(
+    `${API_BASE_URL}/api/quotations/${quoteId}/customs-documents`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': contentType,
+        'X-Document-Type': documentType,
+        'X-File-Name': encodeURIComponent(file.name),
+      },
+      body: file,
+    },
+  )
+  let result
+  try {
+    result = await response.json()
+  } catch {
+    throw new Error(`The server returned an invalid response while uploading ${documentType}.`)
+  }
+  if (!response.ok) {
+    throw new Error(result.detail || `Could not upload ${documentType} (${response.status}).`)
+  }
+  return result.document
+}
+
+async function uploadSupportingDocuments(quoteId, supportingFiles = {}) {
+  for (const [documentType, file] of Object.entries(supportingFiles)) {
+    await uploadSupportingDocument(quoteId, documentType, file)
+  }
+}
+
 async function requestCaptchaChallenge() {
   return apiRequest('/api/auth/captcha')
 }
@@ -74,240 +153,20 @@ function isAccountActive(account) {
   return account.is_active !== false && account.is_active !== 0
 }
 
-function downloadQuotationPdf(quote) {
-  const pdf = new jsPDF({ unit: 'pt', format: 'a4' })
-  const margin = 48
-  const pageWidth = pdf.internal.pageSize.getWidth()
-  const pageHeight = pdf.internal.pageSize.getHeight()
-  const contentWidth = pageWidth - margin * 2
-  const colors = {
-    navy: [19, 47, 62],
-    teal: [11, 124, 132],
-    ink: [43, 61, 71],
-    muted: [111, 130, 138],
-    border: [222, 231, 234],
-    pale: [244, 248, 249],
-    white: [255, 255, 255],
+async function downloadQuotationPdf(quote, routeInfo = null) {
+  try {
+    createQuotationPdf(quote, routeInfo)
+  } catch (error) {
+    window.alert(`Could not generate the quotation PDF: ${error.message}`)
   }
-  let cursorY = 132
+}
 
-  pdf.setProperties({
-    title: `AMFO Quotation ${quote.id}`,
-    subject: `Freight quotation ${quote.id}`,
+function createQuotationPdf(quote, routeInfo) {
+  const pdf = buildQuotationPdf(quote, routeInfo, {
+    logo: amfoLogo,
+    seal: amfoSeal,
+    signature: amfoSignature,
   })
-
-  function drawContinuationHeader() {
-    pdf.setFillColor(...colors.navy)
-    pdf.rect(0, 0, pageWidth, 54, 'F')
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(12)
-    pdf.setTextColor(...colors.white)
-    pdf.text('AMFO  |  FREIGHT QUOTATION', margin, 33)
-    pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(9)
-    pdf.text(quote.id, pageWidth - margin, 33, { align: 'right' })
-    cursorY = 76
-  }
-
-  function ensureSpace(height) {
-    if (cursorY + height > pageHeight - 58) {
-      pdf.addPage()
-      drawContinuationHeader()
-    }
-  }
-
-  function addSectionHeading(title, note = '') {
-    ensureSpace(25)
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(9)
-    pdf.setTextColor(...colors.teal)
-    pdf.text(title.toUpperCase(), margin, cursorY)
-    if (note) {
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(8)
-      pdf.setTextColor(...colors.muted)
-      pdf.text(note, pageWidth - margin, cursorY, { align: 'right' })
-    }
-    pdf.setDrawColor(...colors.border)
-    pdf.setLineWidth(0.7)
-    pdf.line(margin, cursorY + 7, pageWidth - margin, cursorY + 7)
-    cursorY += 19
-  }
-
-  function addDetailCard(x, y, width, label, value, subvalue = '') {
-    const height = 58
-    pdf.setFillColor(...colors.pale)
-    pdf.setDrawColor(...colors.border)
-    pdf.roundedRect(x, y, width, height, 5, 5, 'FD')
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(7)
-    pdf.setTextColor(...colors.muted)
-    pdf.text(label.toUpperCase(), x + 10, y + 14)
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(9)
-    pdf.setTextColor(...colors.ink)
-    const valueLines = pdf.splitTextToSize(String(value ?? 'Not provided'), width - 20).slice(0, 2)
-    pdf.text(valueLines, x + 10, y + 27)
-    if (subvalue) {
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(7)
-      pdf.setTextColor(...colors.muted)
-      const subvalueLines = pdf.splitTextToSize(String(subvalue), width - 20).slice(0, 1)
-      pdf.text(subvalueLines, x + 10, y + 51)
-    }
-  }
-
-  function addPricingTableHeading() {
-    pdf.setFillColor(...colors.pale)
-    pdf.roundedRect(margin, cursorY, contentWidth, 21, 3, 3, 'F')
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(7)
-    pdf.setTextColor(...colors.muted)
-    pdf.text('DESCRIPTION', margin + 9, cursorY + 14)
-    pdf.text('AMOUNT (USD)', pageWidth - margin - 9, cursorY + 14, { align: 'right' })
-    cursorY += 21
-  }
-
-  function addPricingRow(label, value, emphasize = false) {
-    const rowHeight = 19
-    if (cursorY + rowHeight > pageHeight - 130) {
-      pdf.addPage()
-      drawContinuationHeader()
-      addPricingTableHeading()
-    }
-    pdf.setDrawColor(...colors.border)
-    pdf.setLineWidth(0.35)
-    pdf.line(margin, cursorY + rowHeight, pageWidth - margin, cursorY + rowHeight)
-    pdf.setFont('helvetica', emphasize ? 'bold' : 'normal')
-    pdf.setFontSize(8.5)
-    pdf.setTextColor(...(emphasize ? colors.ink : colors.muted))
-    pdf.text(label, margin + 9, cursorY + 13)
-    pdf.setFont('helvetica', emphasize ? 'bold' : 'normal')
-    pdf.setTextColor(...colors.ink)
-    pdf.text(String(value ?? 'Not provided'), pageWidth - margin - 9, cursorY + 13, { align: 'right' })
-    cursorY += rowHeight
-  }
-
-  function addFinalSummary() {
-    const height = 67
-    if (cursorY + height > pageHeight - 58) {
-      pdf.addPage()
-      drawContinuationHeader()
-    }
-    pdf.setFillColor(237, 247, 247)
-    pdf.setDrawColor(202, 225, 227)
-    pdf.roundedRect(margin, cursorY + 5, contentWidth, height, 6, 6, 'FD')
-
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(7)
-    pdf.setTextColor(...colors.muted)
-    pdf.text('TOTAL COST', margin + 13, cursorY + 24)
-    pdf.setFontSize(10)
-    pdf.setTextColor(...colors.ink)
-    pdf.text(quote.totalCost == null ? 'Not available' : formatUsd(quote.totalCost), margin + 13, cursorY + 42)
-
-    pdf.setFont('helvetica', 'bold')
-    pdf.setFontSize(7)
-    pdf.setTextColor(...colors.teal)
-    pdf.text('FINAL QUOTATION', pageWidth - margin - 13, cursorY + 24, { align: 'right' })
-    pdf.setFontSize(17)
-    pdf.setTextColor(...colors.navy)
-    pdf.text(String(quote.amount || 'Pricing unavailable'), pageWidth - margin - 13, cursorY + 47, { align: 'right' })
-    cursorY += height + 14
-  }
-
-  pdf.setFillColor(...colors.navy)
-  pdf.rect(0, 0, pageWidth, 108, 'F')
-  pdf.setFillColor(...colors.teal)
-  pdf.roundedRect(margin, 25, 38, 38, 6, 6, 'F')
-  pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(16)
-  pdf.setTextColor(...colors.white)
-  pdf.text('A', margin + 19, 50, { align: 'center' })
-  pdf.setFontSize(13)
-  pdf.text('AMFO', margin + 48, 41)
-  pdf.setFont('helvetica', 'normal')
-  pdf.setFontSize(7)
-  pdf.setTextColor(191, 210, 216)
-  pdf.text('MARITIME FREIGHT', margin + 48, 54)
-
-  pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(16)
-  pdf.setTextColor(...colors.white)
-  pdf.text('FREIGHT QUOTATION', margin, 88)
-  pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(9)
-  pdf.text(quote.id, pageWidth - margin, 38, { align: 'right' })
-
-  const statusText = String(quote.status || 'Pending').toUpperCase()
-  const statusWidth = Math.max(58, pdf.getTextWidth(statusText) + 18)
-  const statusX = pageWidth - margin - statusWidth
-  pdf.setFillColor(38, 76, 88)
-  pdf.roundedRect(statusX, 49, statusWidth, 19, 9, 9, 'F')
-  pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(7)
-  pdf.setTextColor(220, 239, 239)
-  pdf.text(statusText, statusX + statusWidth / 2, 62, { align: 'center' })
-
-  addSectionHeading('Shipment overview')
-  const gap = 9
-  const cardWidth = (contentWidth - gap) / 2
-  const firstCardY = cursorY
-  addDetailCard(margin, firstCardY, cardWidth, 'Customer', quote.company, quote.customerEmail)
-  addDetailCard(
-    margin + cardWidth + gap,
-    firstCardY,
-    cardWidth,
-    'Route',
-    `${quote.origin} to ${quote.destination}`,
-    quote.routeId ? `Route ${quote.routeId}` : '',
-  )
-  addDetailCard(
-    margin,
-    firstCardY + 66,
-    cardWidth,
-    'Cargo and equipment',
-    quote.cargo,
-    `${quote.containers} x 40ft container${quote.containers === 1 ? '' : 's'}`,
-  )
-  addDetailCard(
-    margin + cardWidth + gap,
-    firstCardY + 66,
-    cardWidth,
-    'Estimated transit',
-    `${quote.transitDays} days`,
-    `Quote date: ${quote.date}`,
-  )
-  cursorY = firstCardY + 134
-
-  addSectionHeading('Pricing breakdown', 'Per 40ft container unless noted')
-  addPricingTableHeading()
-  if (quote.pricing && quote.margin) {
-    addPricingRow('Base freight', formatUsd(quote.pricing.base_freight_usd))
-    addPricingRow('Fuel surcharge', formatUsd(quote.pricing.fuel_surcharge_usd))
-    addPricingRow('Port charge', formatUsd(quote.pricing.port_charge_usd))
-    addPricingRow('Risk surcharge', formatUsd(quote.pricing.risk_surcharge_usd))
-    addPricingRow('Operating cost', formatUsd(quote.pricing.operating_cost_usd), true)
-    addPricingRow('Demand factor', `${Number(quote.pricing.demand_factor).toFixed(2)}x`)
-    addPricingRow('Demand-adjusted cost', formatUsd(quote.pricing.demand_adjusted_cost_usd), true)
-    addPricingRow('Selling price per container', formatUsd(quote.margin.selling_price_per_container_usd), true)
-  } else {
-    addPricingRow('Pricing details', quote.pricingError || 'Pricing is unavailable for this route.')
-  }
-  addFinalSummary()
-
-  const pageCount = pdf.getNumberOfPages()
-  for (let page = 1; page <= pageCount; page += 1) {
-    pdf.setPage(page)
-    pdf.setFont('helvetica', 'normal')
-    pdf.setFontSize(8)
-    pdf.setTextColor(...colors.muted)
-    pdf.setDrawColor(...colors.border)
-    pdf.line(margin, pageHeight - 39, pageWidth - margin, pageHeight - 39)
-    pdf.text('AMFO  |  FREIGHT QUOTATION', margin, pageHeight - 24)
-    pdf.text(`${quote.id}  |  Page ${page} of ${pageCount}`, pageWidth - margin, pageHeight - 24, { align: 'right' })
-  }
-
   const filename = String(quote.id || 'quotation').replace(/[^\w-]/g, '_')
   pdf.save(`${filename}.pdf`)
 }
@@ -332,6 +191,18 @@ function quoteFromApi(quote) {
     ? 'Pricing unavailable'
     : formatUsd(totalQuotation)
 
+  const canonicalStatus = quote.canonical_status || quote.status
+  const statusLabels = {
+    PENDING_APPROVAL: 'Submitted',
+    DRAFT: 'Draft',
+    SUBMITTED: 'Submitted',
+    UNDER_REVIEW: 'Under Review',
+    CHANGES_REQUESTED: 'Changes Requested',
+    REVISION_REQUIRED: 'In Review',
+    RESUBMITTED: 'Resubmitted',
+    APPROVED: 'Approved',
+    CANCELLED: 'Rejected',
+  }
   return {
     rawId: quote.id,
     id: quote.quote_number,
@@ -344,6 +215,10 @@ function quoteFromApi(quote) {
     originPort: quote.origin_port,
     destinationPort: quote.destination_port,
     cargo: quote.cargo_type,
+    hsCode: quote.hs_code || '',
+    customsStatus: CUSTOMS_STATUS_LABELS[quote.customs_status] || 'Pending Verification',
+    customsStatusCode: quote.customs_status || 'PENDING_VERIFICATION',
+    customsStatusComment: quote.customs_status_comment || '',
     containers: quote.containers,
     baseRate: quote.base_freight_usd_per_container,
     sellingRate: quote.selling_price_per_container_usd,
@@ -351,10 +226,22 @@ function quoteFromApi(quote) {
     margin: quote.margin,
     weather: quote.weather,
     totalCost: quote.total_cost_usd,
+    totalBaseFreight: quote.estimated_total_freight_usd,
+    totalAdditionalCharges: quote.total_additional_charges_usd,
     totalProfit: quote.total_profit_usd,
     totalQuotation,
     pricingError: quote.pricing_error,
+    pricingCheckedAt: quote.pricing_checked_at,
+    adminComment: quote.admin_comment || '',
+    priceChanged: quote.price_changed === true,
+    marginChanged: quote.margin_changed === true,
+    weatherChanged: quote.weather_changed === true,
+    livePricingSummary: quote.live_pricing_summary,
+    originalPricingSummary: quote.original_pricing_summary,
+    liveWeather: quote.live_weather,
     createdAt: quote.created_at,
+    approvedAt: quote.approved_at || quote.created_at,
+    approvalRecordedAt: quote.approved_at || null,
     date: dateFormatted,
     dayOfWeek: dayOfWeek,
     transitDays: transitDays,
@@ -369,7 +256,16 @@ function quoteFromApi(quote) {
     etaDayOfWeek: etaDayOfWeek,
     etaFull: etaDate ? `${etaDayOfWeek}, ${etaDateFormatted}` : 'Estimated in transit',
     amount,
-    status: quote.status,
+    status: statusLabels[canonicalStatus] || quote.status,
+    canonicalStatus,
+    statusLabel: statusLabels[canonicalStatus] || quote.status,
+    version: quote.version || 1,
+    changeReason: quote.change_reason || '',
+    alternativeOptions: quote.alternative_options || [],
+    expiresAt: quote.expires_at || '',
+    reviewUrl: quote.review_url || `/quotations/${quote.id}/review`,
+    originalData: quote.original_data || null,
+    updatedData: quote.updated_data || null,
     shipmentStatus: quote.shipment_status || 'Not booked',
     shipmentUpdatedAt: quote.shipment_status_updated_at
       ? new Date(`${quote.shipment_status_updated_at.replace(' ', 'T')}Z`).toLocaleDateString()
@@ -377,7 +273,7 @@ function quoteFromApi(quote) {
   }
 }
 
-function PricingBreakdown({ quote }) {
+function PricingBreakdown({ quote, customerView = false }) {
   if (!quote.pricing || !quote.margin) {
     return (
       <details className="pricing-breakdown">
@@ -390,33 +286,179 @@ function PricingBreakdown({ quote }) {
   const totalCost = quote.totalCost ?? quote.total_cost_usd
   const totalProfit = quote.totalProfit ?? quote.total_profit_usd
   const totalQuotation = quote.totalQuotation ?? quote.total_quotation_usd
-  const rows = [
-    ['Base freight / container', formatUsd(quote.pricing.base_freight_usd)],
-    ['Fuel surcharge / container', formatUsd(quote.pricing.fuel_surcharge_usd)],
-    ['Port charge / container', formatUsd(quote.pricing.port_charge_usd)],
-    ['Risk surcharge / container', formatUsd(quote.pricing.risk_surcharge_usd)],
-    ['Operating cost / container', formatUsd(quote.pricing.operating_cost_usd)],
-    ['Demand factor', quote.pricing.demand_factor.toFixed(2)],
-    ['Demand-adjusted cost / container', formatUsd(quote.pricing.demand_adjusted_cost_usd)],
-    ['Selling price / container', formatUsd(quote.margin.selling_price_per_container_usd)],
-    ['Total cost', formatUsd(totalCost)],
-  ]
-  if (totalProfit != null) rows.push(['Total profit', formatUsd(totalProfit)])
+  const baseFreight = Number(quote.pricing.base_freight_usd)
+  const demandAdjustedCost = Number(quote.pricing.demand_adjusted_cost_usd)
+  const additionalCharges = quote.pricing.base_freight_usd != null
+    && quote.pricing.demand_adjusted_cost_usd != null
+    && Number.isFinite(baseFreight)
+    && Number.isFinite(demandAdjustedCost)
+    ? demandAdjustedCost - baseFreight
+    : null
+  const formatPricingAmount = (value) => {
+    const amount = Number(value)
+    return value != null && Number.isFinite(amount)
+      ? formatUsd(amount)
+      : 'Not available'
+  }
+  const rows = customerView
+    ? [
+      ['Base freight / container', formatPricingAmount(quote.pricing.base_freight_usd)],
+      [
+        'Additional charges / container',
+        additionalCharges == null ? 'Not available' : formatUsd(additionalCharges),
+      ],
+    ]
+    : [
+      ['Base freight / container', formatUsd(quote.pricing.base_freight_usd)],
+      ['Fuel surcharge / container', formatUsd(quote.pricing.fuel_surcharge_usd)],
+      ['Additional port charges', formatUsd(quote.pricing.port_charge_usd)],
+      ['Risk surcharge / container', formatUsd(quote.pricing.risk_surcharge_usd)],
+      ['Operating cost / container', formatUsd(quote.pricing.operating_cost_usd)],
+      ['Demand factor', quote.pricing.demand_factor.toFixed(2)],
+      ['Demand-adjusted cost / container', formatUsd(quote.pricing.demand_adjusted_cost_usd)],
+      ['Selling price / container', formatUsd(quote.margin.selling_price_per_container_usd)],
+      ['Total cost', formatUsd(totalCost)],
+    ]
+  if (!customerView && totalProfit != null) rows.push(['Total profit', formatUsd(totalProfit)])
   rows.push(['Final quotation', formatUsd(totalQuotation)])
 
   return (
-    <details className="pricing-breakdown">
-      <summary>View pricing breakdown</summary>
+    <details
+      className={`pricing-breakdown${customerView ? ' customer-pricing-breakdown' : ''}`}
+      open={customerView}
+    >
+      <summary>{customerView ? 'Price breakdown' : 'View pricing breakdown'}</summary>
       <dl className="pricing-breakdown-list">
         {rows.map(([label, value]) => (
           <div key={label}>
             <dt>{label}</dt>
             <dd>{value}</dd>
           </div>
+
         ))}
       </dl>
     </details>
   )
+}
+
+function RecheckComparison({ quote, onClose }) {
+    const oldPricing = quote.originalPricingSummary
+    const livePricing = quote.livePricingSummary
+    const oldWeather = quote.weather
+    const liveWeather = quote.liveWeather
+    if (!oldPricing || !livePricing) return null
+
+    const priceChanged = quote.priceChanged
+    const marginChanged = quote.marginChanged
+    const weatherChanged = quote.weatherChanged
+    const pricingChanged = priceChanged || marginChanged
+
+    return (
+      <section className="recheck-comparison" aria-label="Old and latest quotation comparison">
+        <header>
+          <div>
+            <span className="recheck-kicker">RE-CHECK RESULT</span>
+            <strong>Old versus latest changes</strong>
+          </div>
+          <div className="recheck-header-actions">
+            <span className="recheck-result-count">
+              {[priceChanged, marginChanged, weatherChanged].filter(Boolean).length} changes
+            </span>
+            <button type="button" className="recheck-close" aria-label="Close price and weather comparison" onClick={onClose}>
+              <Icon name="close" size={15} />
+            </button>
+          </div>
+        </header>
+
+        <div className={`recheck-comparison-grid${pricingChanged ? '' : ' single'}`}>
+          {pricingChanged ? (
+            <>
+              <article className={`recheck-side ${priceChanged ? 'changed' : ''}`}>
+                <span className="recheck-side-label">Submitted quotation</span>
+                <strong>{formatUsd(oldPricing.total_quotation_usd)}</strong>
+                <dl>
+                  <div><dt>Base freight / container</dt><dd>{formatUsd(oldPricing.base_freight_usd)}</dd></div>
+                  <div>
+                    <dt>Additional charges / container</dt>
+                    <dd>{formatUsd(oldPricing.demand_adjusted_cost_usd - oldPricing.base_freight_usd)}</dd>
+                  </div>
+                </dl>
+              </article>
+
+              <article className="recheck-side changed">
+                <span className="recheck-side-label">Latest quotation</span>
+                <strong>{formatUsd(livePricing.total_quotation_usd)}</strong>
+                <dl>
+                  <div><dt>Base freight / container</dt><dd>{formatUsd(livePricing.base_freight_usd)}</dd></div>
+                  <div>
+                    <dt>Additional charges / container</dt>
+                    <dd>{formatUsd(livePricing.demand_adjusted_cost_usd - livePricing.base_freight_usd)}</dd>
+                  </div>
+                </dl>
+              </article>
+            </>
+          ) : (
+            <article className="recheck-side">
+              <span className="recheck-side-label">Pricing unchanged</span>
+              <dl>
+                <div>
+                  <dt>Base freight / container</dt>
+                  <dd>{formatUsd(livePricing.base_freight_usd)}</dd>
+                </div>
+                <div>
+                  <dt>Additional charges / container</dt>
+                  <dd>{formatUsd(livePricing.demand_adjusted_cost_usd - livePricing.base_freight_usd)}</dd>
+                </div>
+                <div className="recheck-total-row">
+                  <dt>Final quotation</dt>
+                  <dd>{formatUsd(livePricing.total_quotation_usd)}</dd>
+                </div>
+              </dl>
+            </article>
+          )}
+        </div>
+
+        <div className="recheck-change-tags">
+          <span className={priceChanged ? 'changed' : ''}>{priceChanged ? 'Price changed' : 'Price unchanged'}</span>
+          <span className={marginChanged ? 'changed' : ''}>{marginChanged ? 'Margin changed' : 'Margin unchanged'}</span>
+          <span className={weatherChanged ? 'changed' : ''}>{weatherChanged ? 'Weather changed' : 'Weather unchanged'}</span>
+        </div>
+
+        {liveWeather && (
+          <div className="recheck-weather-grid">
+            <article>
+              <span>Submitted weather</span>
+              <strong>{oldWeather?.weather_risk || 'Not available'}</strong>
+              <small>{oldWeather?.weather_condition || 'No weather snapshot'}</small>
+            </article>
+            <article className={weatherChanged ? 'changed' : ''}>
+              <span>Latest weather</span>
+              <strong>{liveWeather.weather_risk || 'Not available'}</strong>
+              <small>{liveWeather.weather_condition || 'No current weather'}</small>
+            </article>
+          </div>
+        )}
+      </section>
+    )
+}
+
+function getRouteWeatherRisk(route) {
+    const risk = route.weather?.status === 'success'
+      ? String(route.weather.weather_risk || '').toUpperCase()
+      : ''
+    if (!['LOW', 'MEDIUM', 'HIGH'].includes(risk)) {
+      return { label: 'Unavailable', className: 'unavailable' }
+    }
+    return {
+      label: `${risk[0]}${risk.slice(1).toLowerCase()} risk`,
+      className: risk.toLowerCase(),
+    }
+}
+
+function getRouteRecommendationLabel(route) {
+  const recommendation = String(route.recommendation_type || '').trim()
+  if (recommendation) return recommendation
+  return Number(route.recommendation_rank) === 1 ? 'Recommended' : 'Alternative'
 }
 
 function WeatherBreakdown({ quote }) {
@@ -456,6 +498,434 @@ function WeatherBreakdown({ quote }) {
         ))}
       </dl>
     </details>
+  )
+}
+
+function formatDocumentStatus(status) {
+  return {
+    PENDING: 'Pending Verification',
+    APPROVED: 'Verified',
+    REJECTED: 'Rejected',
+    NOT_UPLOADED: 'Not uploaded',
+  }[status] || status
+}
+
+async function downloadCustomsDocument(documentRecord) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/customs-documents/${documentRecord.id}/download`,
+    { credentials: 'include' },
+  )
+  if (!response.ok) {
+    let message = `Could not download document (${response.status}).`
+    try {
+      const body = await response.json()
+      if (body.detail) message = body.detail
+    } catch {
+      // Keep the explicit HTTP status message when the server response is not JSON.
+    }
+    throw new Error(message)
+  }
+  const downloadUrl = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = downloadUrl
+  link.download = documentRecord.original_filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(downloadUrl)
+}
+
+function CustomsDocumentPreview({ documentRecord, onClose }) {
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [error, setError] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    let objectUrl = ''
+    fetch(
+      `${API_BASE_URL}/api/customs-documents/${documentRecord.id}/download`,
+      { credentials: 'include' },
+    ).then(async (response) => {
+      if (!response.ok) {
+        let message = `Could not open document (${response.status}).`
+        try {
+          const body = await response.json()
+          if (body.detail) message = body.detail
+        } catch {
+          // Keep the explicit HTTP status message when the server response is not JSON.
+        }
+        throw new Error(message)
+      }
+      const loadedObjectUrl = URL.createObjectURL(await response.blob())
+      if (active) {
+        objectUrl = loadedObjectUrl
+        setPreviewUrl(loadedObjectUrl)
+      } else {
+        URL.revokeObjectURL(loadedObjectUrl)
+      }
+    }).catch((previewError) => {
+      if (active) setError(previewError.message)
+    }).finally(() => {
+      if (active) setIsLoading(false)
+    })
+
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [documentRecord.id])
+
+  const isImage = documentRecord.content_type?.startsWith('image/')
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section
+        className="quote-modal customs-document-preview"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="customs-document-preview-title"
+        onKeyDown={(event) => { if (event.key === 'Escape') onClose() }}
+        tabIndex={-1}
+      >
+        <div className="modal-heading">
+          <div>
+            <div className="form-kicker">SUPPORTING DOCUMENT</div>
+            <h2 id="customs-document-preview-title">{documentRecord.document_type}</h2>
+            <p>{documentRecord.original_filename}</p>
+          </div>
+          <button className="icon-button" type="button" aria-label="Close document preview" onClick={onClose}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <div className="customs-document-preview-body">
+          {isLoading
+            ? <p className="customs-admin-empty">Opening document…</p>
+            : error
+              ? <p className="quote-error" role="alert">{error}</p>
+              : isImage
+                ? <img src={previewUrl} alt={documentRecord.original_filename} />
+                : <iframe src={previewUrl} title={documentRecord.original_filename} />}
+        </div>
+        <div className="modal-actions">
+          <button className="secondary-button" type="button" onClick={() => downloadCustomsDocument(documentRecord)}>
+            <Icon name="download" size={14} /> Download
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function CustomerCustomsDocuments({ quote }) {
+  const [documents, setDocuments] = useState([])
+  const [previewDocument, setPreviewDocument] = useState(null)
+  const [error, setError] = useState('')
+  const [uploadError, setUploadError] = useState('')
+  const [uploadingType, setUploadingType] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    apiRequest(`/api/quotations/${quote.rawId}/customs-documents`)
+      .then((result) => {
+      if (!active) return
+      setDocuments(result.documents)
+    }).catch((requestError) => {
+      if (active) setError(requestError.message)
+    }).finally(() => {
+      if (active) setIsLoading(false)
+    })
+    return () => { active = false }
+  }, [quote.rawId])
+
+  if (isLoading) {
+    return <section className="customer-customs-documents">Loading supporting documents…</section>
+  }
+  if (error) {
+    return <section className="customer-customs-documents customs-assessment-error" role="alert">{error}</section>
+  }
+
+  const latestDocumentByType = new Map()
+  for (const item of documents) {
+    if (!latestDocumentByType.has(item.document_type)) {
+      latestDocumentByType.set(item.document_type, item)
+    }
+  }
+  const documentTypesToUpload = SUPPORTING_DOCUMENT_TYPES.filter((documentType) => {
+    const latestDocument = latestDocumentByType.get(documentType)
+    return latestDocument
+      ? latestDocument.status === 'REJECTED'
+      : REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType)
+  })
+
+  async function replaceDocument(documentType, file) {
+    if (!file) return
+    setUploadError('')
+    setUploadingType(documentType)
+    try {
+      const uploaded = await uploadSupportingDocument(quote.rawId, documentType, file)
+      setDocuments((current) => [uploaded, ...current])
+    } catch (uploadFailure) {
+      setUploadError(uploadFailure.message)
+    } finally {
+      setUploadingType('')
+    }
+  }
+
+  return (
+    <>
+    <details className="pricing-breakdown customer-customs-documents">
+      <summary>Supporting documents ({documents.length})</summary>
+      {documents.length ? (
+        <ul className="customs-upload-list">
+          {documents.map((item) => (
+            <li key={item.id}>
+              <span><strong>{item.document_type}</strong><small>{item.original_filename} · {new Date(`${item.uploaded_at.replace(' ', 'T')}Z`).toLocaleString()}</small>
+                {item.admin_comment && <small>{item.status === 'REJECTED' ? 'Rejected: ' : 'Admin note: '}{item.admin_comment}</small>}
+              </span>
+              <span className={`customs-upload-status customs-upload-status-${item.status.toLowerCase()}`}>{formatDocumentStatus(item.status)}</span>
+              <button type="button" className="view-all" onClick={() => setPreviewDocument(item)}>View</button>
+            </li>
+          ))}
+        </ul>
+      ) : <p>No supporting documents were uploaded with this quotation.</p>}
+      {documentTypesToUpload.length > 0 && (
+        <section className="customs-customer-replacements" aria-label="Upload or replace supporting documents">
+          <strong>Documents needing your attention</strong>
+          <p>Each upload is kept with this quotation. Rejected documents include the administrator’s reason above.</p>
+          {documentTypesToUpload.map((documentType) => (
+            <label key={documentType}>
+              <span>{latestDocumentByType.has(documentType) ? 'Replace' : 'Upload'} {documentType}
+                {REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType) && ' · Required'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                disabled={Boolean(uploadingType)}
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  replaceDocument(documentType, file)
+                }}
+              />
+            </label>
+          ))}
+          {uploadingType && <p role="status">Uploading {uploadingType}…</p>}
+          {uploadError && <p className="quote-error" role="alert">{uploadError}</p>}
+        </section>
+      )}
+    </details>
+    {previewDocument && <CustomsDocumentPreview documentRecord={previewDocument} onClose={() => setPreviewDocument(null)} />}
+    </>
+  )
+}
+
+function QuotationFeedback({ quote }) {
+  const [feedback, setFeedback] = useState(null)
+  const [rating, setRating] = useState('5')
+  const [comment, setComment] = useState('')
+  const [error, setError] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    apiRequest(`/api/quotations/${quote.rawId}/feedback`)
+      .then((result) => {
+        if (active) setFeedback(result.feedback)
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => { active = false }
+  }, [quote.rawId])
+
+  async function submitFeedback(event) {
+    event.preventDefault()
+    setError('')
+    setIsSubmitting(true)
+    try {
+      const result = await apiRequest(`/api/quotations/${quote.rawId}/feedback`, {
+        method: 'POST',
+        body: JSON.stringify({ rating: Number(rating), comment }),
+      })
+      setFeedback(result.feedback)
+      setComment('')
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <section className="quotation-feedback-panel">
+      <div className="quotation-feedback-heading">
+        <strong>Feedback for {quote.id}</strong>
+        <small>Share your experience with this verified quotation.</small>
+      </div>
+      {error && <p className="quotation-feedback-error" role="alert">{error}</p>}
+      {isLoading
+        ? <p className="quotation-feedback-loading">Checking feedback…</p>
+        : feedback
+          ? <div className="quotation-feedback-submitted" role="status">
+            <strong>Thank you for your feedback · {feedback.rating} / 5</strong>
+            <p>{feedback.comment}</p>
+          </div>
+          : <form className="quotation-feedback-form" onSubmit={submitFeedback}>
+            <label>
+              Rating
+              <select value={rating} onChange={(event) => setRating(event.target.value)}>
+                <option value="5">5 — Excellent</option>
+                <option value="4">4 — Good</option>
+                <option value="3">3 — Fair</option>
+                <option value="2">2 — Needs improvement</option>
+                <option value="1">1 — Poor</option>
+              </select>
+            </label>
+            <label>
+              Your feedback
+              <textarea
+                required
+                maxLength={2000}
+                rows={3}
+                value={comment}
+                onChange={(event) => setComment(event.target.value)}
+                placeholder="Tell us about your experience with this quotation."
+              />
+            </label>
+            <button type="submit" className="secondary-button" disabled={isSubmitting || !comment.trim()}>
+              {isSubmitting ? 'Submitting…' : 'Submit quotation feedback'}
+            </button>
+          </form>}
+    </section>
+  )
+}
+
+function AdminCustomsDocuments() {
+  const [documents, setDocuments] = useState([])
+  const [previewDocument, setPreviewDocument] = useState(null)
+  const [comments, setComments] = useState({})
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+  const [activeDocumentId, setActiveDocumentId] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    apiRequest('/api/admin/customs-documents')
+      .then((result) => {
+        if (active) setDocuments(result.documents)
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => { active = false }
+  }, [])
+
+  const documentsByQuotation = new Map()
+  for (const item of documents) {
+    const key = `${item.quotation_id}:${item.user_id}`
+    if (!documentsByQuotation.has(key)) {
+      documentsByQuotation.set(key, {
+        quotationId: item.quotation_id,
+        userId: item.user_id,
+        customerName: item.customer_name,
+        customerEmail: item.customer_email,
+        routeId: item.route_id,
+        documents: [],
+      })
+    }
+    documentsByQuotation.get(key).documents.push(item)
+  }
+
+  async function reviewDocument(item, status) {
+    setError('')
+    setNotice('')
+    setActiveDocumentId(item.id)
+    try {
+      const result = await apiRequest(
+        `/api/admin/customs-documents/${item.id}/review`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status,
+            comment: comments[item.id] || '',
+          }),
+        },
+      )
+      setDocuments((current) => current.map((documentRecord) =>
+        documentRecord.id === item.id ? result.document : documentRecord,
+      ))
+      setNotice(`${item.document_type} for Q-${String(item.quotation_id).padStart(4, '0')} ${status.toLowerCase()}.`)
+    } catch (reviewError) {
+      setError(reviewError.message)
+    } finally {
+      setActiveDocumentId(null)
+    }
+  }
+
+  return (
+    <>
+    <article className="panel customs-admin-panel admin-page-panel">
+      <div className="panel-heading">
+        <div><h2>Supporting document review</h2><p>Review private documents submitted with customer quotations.</p></div>
+      </div>
+      {error && <p className="quote-error" role="alert">{error}</p>}
+      {notice && <p className="account-notice" role="status">{notice}</p>}
+      {isLoading
+        ? <p className="customs-admin-empty">Loading submitted documents…</p>
+        : documents.length
+          ? <div className="customs-admin-quotation-groups">{[...documentsByQuotation.values()].map((group) => (
+            <section className="customs-admin-quotation-group" key={`${group.quotationId}:${group.userId}`}>
+              <header>
+                <strong>Quotation Q-{String(group.quotationId).padStart(4, '0')} · {group.customerName}</strong>
+                <small>{group.customerEmail} · Route {group.routeId}</small>
+              </header>
+              <div className="customs-admin-list">{group.documents.map((item) => (
+                <section className="customs-admin-document" key={item.id}>
+                  <div className="customs-admin-document-heading">
+                    <div>
+                      <strong>{item.document_type}</strong>
+                      <small>Uploaded {new Date(`${item.uploaded_at.replace(' ', 'T')}Z`).toLocaleString()}</small>
+                    </div>
+                    <span className={`customs-upload-status customs-upload-status-${item.status.toLowerCase()}`}>{formatDocumentStatus(item.status)}</span>
+                  </div>
+                  <div className="customs-admin-file">
+                    <span>{item.original_filename} · {(item.file_size / (1024 * 1024)).toFixed(2)} MB</span>
+                    <button type="button" className="secondary-button" onClick={() => setPreviewDocument(item)}>View document</button>
+                  </div>
+                  {item.admin_comment && <p className="customer-admin-message">Review note: {item.admin_comment}</p>}
+                  {item.status === 'PENDING' && <>
+                    <label className="customs-review-comment">
+                      Review note
+                      <textarea
+                        value={comments[item.id] || ''}
+                        maxLength={1000}
+                        placeholder="Required when rejecting; optional when approving."
+                        onChange={(event) => setComments((current) => ({ ...current, [item.id]: event.target.value }))}
+                      />
+                    </label>
+                    <div className="customs-review-actions">
+                      <button type="button" className="secondary-button" disabled={activeDocumentId === item.id || !(comments[item.id] || '').trim()} onClick={() => reviewDocument(item, 'REJECTED')}>Reject document</button>
+                      <button type="button" className="primary-button" disabled={activeDocumentId === item.id} onClick={() => reviewDocument(item, 'APPROVED')}>Approve document</button>
+                    </div>
+                  </>}
+                </section>
+              ))}</div>
+            </section>
+          ))}</div>
+          : <p className="customs-admin-empty">No supporting documents have been uploaded for review.</p>}
+    </article>
+    {previewDocument && <CustomsDocumentPreview documentRecord={previewDocument} onClose={() => setPreviewDocument(null)} />}
+    </>
   )
 }
 
@@ -584,7 +1054,12 @@ function NotificationBell() {
       {isOpen && <section className="notification-popover" role="dialog" aria-label="Notifications">
         <header className="notification-heading">
           <div><strong>Notifications</strong><small>{unreadCount ? `${unreadCount} unread` : 'You’re all caught up'}</small></div>
-          {unreadCount > 0 && <button type="button" onClick={markAllAsRead}>Mark all read</button>}
+          <div className="notification-heading-actions">
+            {unreadCount > 0 && <button type="button" onClick={markAllAsRead}>Mark all read</button>}
+            <button type="button" className="notification-close" aria-label="Close notifications" onClick={() => setIsOpen(false)}>
+              <Icon name="close" size={15} />
+            </button>
+          </div>
         </header>
         {error && <p className="notification-error" role="alert">{error}</p>}
         {isLoading
@@ -627,6 +1102,108 @@ function SupportPage() {
         <a className="primary-button" href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('AMFO customer support')}`}>Email support <Icon name="arrow" size={15} /></a>
       </article>
       <p className="support-response-note">Please do not include passwords or payment details in your message.</p>
+    </section>
+  )
+}
+
+function FeedbackPage() {
+  const [rating, setRating] = useState('5')
+  const [comment, setComment] = useState('')
+  const [feedback, setFeedback] = useState([])
+  const [isLoading, setIsLoading] = useState(true)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    let active = true
+    apiRequest('/api/feedback/me')
+      .then((result) => {
+        if (!active) return
+        setLoadError('')
+        setFeedback(result.feedback)
+      })
+      .catch((loadError) => {
+        if (active) setLoadError(loadError.message)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  async function submitFeedback(event) {
+    event.preventDefault()
+    setError('')
+    setNotice('')
+    setIsSubmitting(true)
+    try {
+      const result = await apiRequest('/api/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ rating: Number(rating), comment }),
+      })
+      setFeedback((current) => [result.feedback, ...current])
+      setComment('')
+      setNotice('Thank you. Your feedback has been submitted.')
+    } catch (submitError) {
+      setError(submitError.message)
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <section className="support-page feedback-page">
+      <div className="form-kicker">HELP US IMPROVE</div>
+      <h1>Stakeholder feedback</h1>
+      <p>Share your experience with AMFO. Administrators can review feedback to improve the platform.</p>
+      <form className="feedback-form" onSubmit={submitFeedback}>
+        <label htmlFor="feedback-rating">Your rating</label>
+        <select
+          id="feedback-rating"
+          value={rating}
+          onChange={(event) => setRating(event.target.value)}
+        >
+          <option value="5">5 — Excellent</option>
+          <option value="4">4 — Good</option>
+          <option value="3">3 — Fair</option>
+          <option value="2">2 — Needs improvement</option>
+          <option value="1">1 — Poor</option>
+        </select>
+        <label htmlFor="feedback-comment">Comments</label>
+        <textarea
+          id="feedback-comment"
+          required
+          maxLength="2000"
+          rows="5"
+          value={comment}
+          onChange={(event) => setComment(event.target.value)}
+          placeholder="Tell us what went well or what we could improve."
+        />
+        {(error || loadError) && <p className="route-error" role="alert">{error || loadError}</p>}
+        {notice && <p className="account-notice" role="status">{notice}</p>}
+        <button className="primary-button" type="submit" disabled={isSubmitting || !comment.trim()}>
+          {isSubmitting ? 'Submitting…' : 'Submit feedback'}
+        </button>
+      </form>
+      <div className="feedback-history">
+        <h2>Your feedback</h2>
+        {isLoading
+          ? <p className="customer-empty">Loading feedback…</p>
+          : feedback.length
+            ? feedback.map((item) => (
+              <article className="feedback-entry" key={item.id}>
+                <div><strong>{item.rating} / 5</strong><time>{item.created_at}</time></div>
+                <p>{item.comment}</p>
+              </article>
+            ))
+            : loadError
+              ? <p className="customer-empty">Your feedback could not be loaded.</p>
+              : <p className="customer-empty">You have not submitted feedback yet.</p>}
+      </div>
     </section>
   )
 }
@@ -916,14 +1493,23 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
     customer_user_id: '',
     route_id: defaultRouteId,
     cargo_type: '',
+    hs_code: '',
     containers: '1',
   })
   const [formError, setFormError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [supportingFiles, setSupportingFiles] = useState({})
   const selectedRoute = routes.find((route) => route.route_id === form.route_id)
 
   async function handleSubmit(event) {
     event.preventDefault()
+    const missingRequiredDocuments = REQUIRED_SUPPORTING_DOCUMENT_TYPES.filter(
+      (documentType) => !supportingFiles[documentType],
+    )
+    if (missingRequiredDocuments.length) {
+      setFormError(`Upload the required ${missingRequiredDocuments.join(' and ')} before submitting.`)
+      return
+    }
     if (!form.route_id || !form.cargo_type.trim() || Number(form.containers) < 1) {
       setFormError('Choose a route and enter the cargo and container details.')
       return
@@ -943,6 +1529,7 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
         ...form,
         cargo_type: form.cargo_type.trim(),
         containers: Number(form.containers),
+        supportingFiles,
       })
     } catch (error) {
       setFormError(error.message)
@@ -970,10 +1557,15 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
             {!customers.length && <p className="form-message">Create a customer account before creating a quotation.</p>}
           </>}
           <label htmlFor="quote-route">Shipping route</label>
-          <select id="quote-route" value={form.route_id} onChange={(event) => setForm((current) => ({ ...current, route_id: event.target.value }))}>
+          <select id="quote-route" value={form.route_id} onChange={(event) => {
+            setForm((current) => ({ ...current, route_id: event.target.value }))
+            setSupportingFiles({})
+          }}>
             <option value="">Select a route</option>
             {routes.map((route) => <option key={route.route_id} value={route.route_id} disabled={route.pricing_status === 'not_found'}>
               {route.origin} → {route.destination} · {route.transit_days} days
+              {` · ${getRouteRecommendationLabel(route)}`}
+              {route.route_score != null ? ` · score ${route.route_score.toFixed(1)}` : ''}
               {route.pricing_status === 'success'
                 ? ` · ${formatUsd(route.selling_price_per_container_usd)}/container`
                 : ' · Pricing unavailable'}
@@ -981,8 +1573,52 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
           </select>
           <label htmlFor="quote-cargo">Cargo type</label>
           <input id="quote-cargo" placeholder="e.g. Electronics" value={form.cargo_type} onChange={(event) => setForm((current) => ({ ...current, cargo_type: event.target.value }))} />
+          <label htmlFor="quote-hs-code">HS code (optional)</label>
+          <input
+            id="quote-hs-code"
+            inputMode="numeric"
+            pattern="[0-9]{6,10}"
+            maxLength={10}
+            placeholder="6–10 digits, e.g. 850440"
+            value={form.hs_code}
+            onChange={(event) => setForm((current) => ({ ...current, hs_code: event.target.value }))}
+          />
+          <small className="hs-code-help">
+            {form.hs_code.trim()
+              ? 'Provided · pending admin verification'
+              : 'Not provided. Confirm the correct code with a customs broker or official tariff source.'}
+          </small>
           <label htmlFor="quote-containers">40 ft containers</label>
           <input id="quote-containers" type="number" min="1" max="500" value={form.containers} onChange={(event) => setForm((current) => ({ ...current, containers: event.target.value }))} />
+          <section className="quotation-supporting-documents" aria-label="Supporting documents">
+              <div className="quotation-supporting-heading">
+                <strong>Supporting Documents</strong>
+                <small>Commercial Invoice and Packing List are required. Other documents are optional.</small>
+              </div>
+              {SUPPORTING_DOCUMENT_TYPES.map((documentType) => (
+                <label className="quotation-supporting-document" key={documentType}>
+                  <span>
+                    <strong>{documentType} · {REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType) ? 'Required' : 'Optional'}</strong>
+                    <small>{supportingFiles[documentType] ? 'Selected' : 'Pending Upload'}</small>
+                  </span>
+                  <input
+                    type="file"
+                    required={REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType)}
+                    accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      setSupportingFiles((current) => {
+                        const next = { ...current }
+                        if (file) next[documentType] = file
+                        else delete next[documentType]
+                        return next
+                      })
+                    }}
+                  />
+                  <small>PDF / JPG / PNG · up to 10 MB</small>
+                </label>
+              ))}
+          </section>
           {formError && <p className="form-message" role="alert">{formError}</p>}
           <div className="modal-actions"><button className="cancel-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={isSubmitting || !routes.length || (customers && !customers.length) || selectedRoute?.pricing_status === 'not_found'}>{isSubmitting ? 'Submitting…' : 'Submit request'} <Icon name="arrow" size={16} /></button></div>
         </form>
@@ -1193,17 +1829,172 @@ function ProfileEditor({ user, onClose, onSave }) {
   )
 }
 
-function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
+function CustomerRevisionForm({ quote, routes, isSubmitting, onSubmit, onCancel }) {
+  const [routeId, setRouteId] = useState(quote.routeId)
+  const [cargoType, setCargoType] = useState(quote.cargo)
+  const [containers, setContainers] = useState(quote.containers)
+  const [alternativeIndex, setAlternativeIndex] = useState(null)
+  const originalTotal = quote.originalData?.pricing?.quotation?.total_quotation_usd
+  const revisedTotal = quote.updatedData?.pricing?.quotation?.total_quotation_usd
+
+  function chooseAlternative(option, index) {
+    setAlternativeIndex(index)
+    if (option.route_id) setRouteId(option.route_id)
+  }
+
+  function submitRevision(event) {
+    event.preventDefault()
+    onSubmit({
+      action: alternativeIndex == null ? 'ACCEPT' : 'SELECT_ALTERNATIVE',
+      alternative_index: alternativeIndex,
+      route_id: routeId,
+      cargo_type: cargoType.trim(),
+      containers: Number(containers),
+    })
+  }
+
+  return (
+    <form className="revision-review-panel" onSubmit={submitRevision}>
+      <div className="revision-review-heading">
+        <div><strong>Review & update your quotation</strong><small>Check the revised terms, make any changes, then submit for final approval.</small></div>
+        {quote.expiresAt && <small>Expires {new Date(quote.expiresAt).toLocaleString()}</small>}
+      </div>
+      {quote.changeReason && <span className="revision-reason">{quote.changeReason.replaceAll('_', ' ')}</span>}
+      {quote.adminComment && <p className="revision-admin-note">{quote.adminComment}</p>}
+
+      {(Number.isFinite(originalTotal) || Number.isFinite(revisedTotal)) && (
+        <div className="revision-price-comparison">
+          <div><small>Original quotation</small><strong>{formatUsd(originalTotal ?? quote.totalQuotation)}</strong></div>
+          <span aria-hidden="true">→</span>
+          <div><small>Updated quotation</small><strong>{formatUsd(revisedTotal ?? quote.totalQuotation)}</strong></div>
+        </div>
+      )}
+
+      <div className="revision-edit-fields">
+        <label>
+          Route
+          <select value={routeId} onChange={(event) => { setRouteId(event.target.value); setAlternativeIndex(null) }}>
+            {routes.map((route) => <option key={route.route_id} value={route.route_id}>{route.origin} → {route.destination}</option>)}
+          </select>
+        </label>
+        <label>
+          Cargo type
+          <input value={cargoType} maxLength={100} onChange={(event) => setCargoType(event.target.value)} required />
+        </label>
+        <label>
+          Containers
+          <input type="number" min="1" max="500" value={containers} onChange={(event) => setContainers(event.target.value)} required />
+        </label>
+      </div>
+
+      {quote.alternativeOptions.length > 0 && (
+        <fieldset className="revision-alternative-list">
+          <legend>Admin suggested alternatives <span>(optional)</span></legend>
+          {quote.alternativeOptions.map((option, index) => (
+            <label className={alternativeIndex === index ? 'selected' : ''} key={`${option.label}-${index}`}>
+              <input
+                type="radio"
+                name={`alternative-${quote.rawId}`}
+                checked={alternativeIndex === index}
+                onChange={() => chooseAlternative(option, index)}
+              />
+              <span><strong>{option.label}</strong>{option.route_id && <small>Route: {option.route_id}</small>}{option.date && <small>Date: {option.date}</small>}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+
+      <div className="revision-submit-row">
+        <span>Submitting sends your updated terms to AMFO for final approval.</span>
+        <div>
+          <button type="button" className="cancel-button" disabled={isSubmitting} onClick={onCancel}>Cancel quotation</button>
+          <button type="submit" className="primary-button" disabled={isSubmitting || !cargoType.trim()}>
+            {isSubmitting ? 'Submitting…' : 'Submit revised quotation'}
+          </button>
+        </div>
+      </div>
+    </form>
+  )
+}
+
+function QuotationDetailModal({ quote, onClose, onUpdateStatus, onUpdateCustomsStatus }) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [error, setError] = useState('')
   const [currentStatus, setCurrentStatus] = useState(quote.status)
+  const [adminComment, setAdminComment] = useState(quote.adminComment || '')
+  const [customsStatus, setCustomsStatus] = useState(quote.customsStatusCode || 'PENDING_VERIFICATION')
+  const [customsStatusComment, setCustomsStatusComment] = useState(quote.customsStatusComment || '')
+  const [customsStatusError, setCustomsStatusError] = useState('')
+  const [isSavingCustomsStatus, setIsSavingCustomsStatus] = useState(false)
+  const [changeReason, setChangeReason] = useState('OTHER')
+  const [alternativeText, setAlternativeText] = useState('')
+  const [expiresHours, setExpiresHours] = useState(24)
+  const [customsDocuments, setCustomsDocuments] = useState([])
+  const [customsDocumentsError, setCustomsDocumentsError] = useState('')
+  const [isLoadingCustomsDocuments, setIsLoadingCustomsDocuments] = useState(true)
+  const [customsAssessment, setCustomsAssessment] = useState(null)
+  const [customsAssessmentError, setCustomsAssessmentError] = useState('')
+  const [isLoadingCustomsAssessment, setIsLoadingCustomsAssessment] = useState(true)
+  const [quotationFeedback, setQuotationFeedback] = useState(null)
+  const [quotationFeedbackError, setQuotationFeedbackError] = useState('')
+  const [isLoadingQuotationFeedback, setIsLoadingQuotationFeedback] = useState(true)
+  const [previewDocument, setPreviewDocument] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    Promise.allSettled([
+      apiRequest(`/api/admin/customs-documents?quotation_id=${quote.rawId}`),
+      apiRequest(`/api/admin/quotations/${quote.rawId}/feedback`),
+      apiRequest(`/api/admin/quotations/${quote.rawId}/customs-assessment`),
+    ]).then(([documentsResult, feedbackResult, assessmentResult]) => {
+      if (!active) return
+      if (documentsResult.status === 'fulfilled') {
+        setCustomsDocuments(documentsResult.value.documents)
+      } else {
+        setCustomsDocumentsError(documentsResult.reason.message)
+      }
+      if (feedbackResult.status === 'fulfilled') {
+        setQuotationFeedback(feedbackResult.value.feedback)
+      } else {
+        setQuotationFeedbackError(feedbackResult.reason.message)
+      }
+      if (assessmentResult.status === 'fulfilled') {
+        setCustomsAssessment(assessmentResult.value.assessment)
+      } else {
+        setCustomsAssessmentError(assessmentResult.reason.message)
+      }
+      setIsLoadingCustomsDocuments(false)
+      setIsLoadingCustomsAssessment(false)
+      setIsLoadingQuotationFeedback(false)
+    }).catch((requestError) => {
+      if (active) {
+        setCustomsDocumentsError(requestError.message)
+        setCustomsAssessmentError(requestError.message)
+        setQuotationFeedbackError(requestError.message)
+        setIsLoadingCustomsDocuments(false)
+        setIsLoadingCustomsAssessment(false)
+        setIsLoadingQuotationFeedback(false)
+      }
+    })
+    return () => { active = false }
+  }, [quote.rawId])
+
+  const latestCustomsDocumentByType = new Map()
+  for (const documentRecord of customsDocuments) {
+    if (!latestCustomsDocumentByType.has(documentRecord.document_type)) {
+      latestCustomsDocumentByType.set(documentRecord.document_type, documentRecord)
+    }
+  }
+  const missingRequiredCustomsDocuments = REQUIRED_SUPPORTING_DOCUMENT_TYPES.filter(
+    (documentType) => latestCustomsDocumentByType.get(documentType)?.status !== 'APPROVED',
+  )
 
   async function handleStatusChange(newStatus) {
     setIsUpdating(true)
     setError('')
     try {
-      await onUpdateStatus(quote.rawId, newStatus)
-      setCurrentStatus(newStatus)
+      const updated = await onUpdateStatus(quote.rawId, newStatus, adminComment)
+      setCurrentStatus(updated.status)
     } catch (err) {
       setError(err.message || 'Failed to update status.')
     } finally {
@@ -1211,7 +2002,56 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
     }
   }
 
+  async function handleCustomsStatusUpdate(event) {
+    event.preventDefault()
+    setIsSavingCustomsStatus(true)
+    setCustomsStatusError('')
+    try {
+      const updated = await onUpdateCustomsStatus(
+        quote.rawId,
+        customsStatus,
+        customsStatusComment,
+      )
+      setCustomsStatus(updated.customsStatusCode)
+      setCustomsStatusComment(updated.customsStatusComment)
+      if (updated.customsAssessment) {
+        setCustomsAssessment(updated.customsAssessment)
+      }
+    } catch (updateError) {
+      setCustomsStatusError(updateError.message)
+    } finally {
+      setIsSavingCustomsStatus(false)
+    }
+  }
+
+  async function handleRevisionRequest() {
+    setIsUpdating(true)
+    setError('')
+    try {
+      const alternatives = alternativeText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((label) => ({ label }))
+      const result = await apiRequest(`/api/admin/quotations/${quote.rawId}/revision`, {
+        method: 'POST',
+        body: JSON.stringify({
+          change_reason: changeReason,
+          admin_note: adminComment,
+          alternative_options: alternatives,
+          expires_hours: expiresHours,
+        }),
+      })
+      setCurrentStatus(result.quotation.status_label)
+    } catch (err) {
+      setError(err.message || 'Failed to send the revision.')
+    } finally {
+      setIsUpdating(false)
+    }
+  }
+
   return (
+    <>
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <section className="quote-modal quote-verify-modal" role="dialog" aria-modal="true" aria-labelledby="verify-modal-title">
         <div className="modal-heading">
@@ -1251,6 +2091,18 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
           </div>
 
           <div className="verify-block">
+            <span className="verify-label">HS Code</span>
+            <strong>{quote.hsCode || 'Not provided'}</strong>
+            <small className="verify-sub">{quote.hsCode ? 'Customer-provided; tariff classification requires review' : 'Customer did not provide a code'}</small>
+          </div>
+
+          <div className="verify-block">
+            <span className="verify-label">Customs Status</span>
+            <strong>{CUSTOMS_STATUS_LABELS[customsStatus] || 'Pending Verification'}</strong>
+            {customsStatusComment && <small className="verify-sub">{customsStatusComment}</small>}
+          </div>
+
+          <div className="verify-block">
             <span className="verify-label">Estimated Quotation</span>
             <strong className="verify-price">{quote.amount}</strong>
             {quote.sellingRate != null && <small className="verify-sub">${quote.sellingRate.toFixed(2)} selling / container</small>}
@@ -1268,6 +2120,180 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
 
         <PricingBreakdown quote={quote} />
         <WeatherBreakdown quote={quote} />
+        <details className="pricing-breakdown quotation-feedback-admin">
+          <summary>
+            Customer feedback
+            {quotationFeedback && ` · ${quotationFeedback.rating} / 5`}
+          </summary>
+          {isLoadingQuotationFeedback
+            ? <p>Loading customer feedback…</p>
+            : quotationFeedbackError
+              ? <p className="quote-error" role="alert">{quotationFeedbackError}</p>
+              : quotationFeedback
+                ? <article>
+                  <strong>{quotationFeedback.full_name || quotationFeedback.email}</strong>
+                  <small>{quotationFeedback.email} · {quotationFeedback.created_at}</small>
+                  <p>{quotationFeedback.comment}</p>
+                </article>
+                : <p>The customer has not submitted feedback for this quotation.</p>}
+        </details>
+        <details className="pricing-breakdown customs-document-breakdown">
+          <summary>Supporting documents ({customsDocuments.length})</summary>
+          {isLoadingCustomsDocuments
+            ? <p>Loading documents…</p>
+            : customsDocumentsError
+              ? <p className="quote-error" role="alert">{customsDocumentsError}</p>
+              : customsDocuments.length
+                ? <div className="customs-verify-document-list">
+                  {customsDocuments.map((documentRecord) => (
+                    <article key={documentRecord.id}>
+                      <div>
+                        <strong>{documentRecord.document_type}</strong>
+                        <span className={`customs-upload-status customs-upload-status-${documentRecord.status.toLowerCase()}`}>
+                          {formatDocumentStatus(documentRecord.status)}
+                        </span>
+                      </div>
+                      <small>{documentRecord.original_filename} · {new Date(`${documentRecord.uploaded_at.replace(' ', 'T')}Z`).toLocaleString()}</small>
+                      {documentRecord.admin_comment && <small>Admin note: {documentRecord.admin_comment}</small>}
+                      <button
+                        type="button"
+                        className="view-all"
+                        onClick={() => setPreviewDocument(documentRecord)}
+                      >
+                        View document
+                      </button>
+                    </article>
+                  ))}
+                </div>
+                : <p>No supporting documents have been uploaded for this quotation.</p>}
+        </details>
+
+        <form className="verify-action-section customs-status-review" onSubmit={handleCustomsStatusUpdate}>
+          <span className="verify-action-title">Customs Review</span>
+          <p>Review the HS code and documents before setting a customs status. This is separate from quotation approval and does not represent final customs clearance.</p>
+          {isLoadingCustomsAssessment
+            ? <p className="form-message" role="status">Checking quotation documents…</p>
+            : customsAssessmentError
+              ? <p className="form-message" role="alert">{customsAssessmentError}</p>
+              : customsAssessment && <>
+                <p className="form-message" role="status">
+                  Document assessment: {CUSTOMS_STATUS_LABELS[customsAssessment.customs_status] || customsAssessment.customs_status}.
+                  {' '}{customsAssessment.recommendation}
+                </p>
+              <div className="customs-verify-document-list" aria-label="Customs document assessment">
+                {customsAssessment.documents.map((documentRecord) => (
+                  <article key={documentRecord.document_type}>
+                    <div>
+                      <strong>{documentRecord.document_type}{documentRecord.required ? ' · Required' : ' · Optional'}</strong>
+                      <span className={`customs-upload-status customs-upload-status-${documentRecord.status.toLowerCase()}`}>
+                        {formatDocumentStatus(documentRecord.status)}
+                      </span>
+                    </div>
+                    {documentRecord.admin_comment && <small>Admin note: {documentRecord.admin_comment}</small>}
+                  </article>
+                ))}
+              </div>
+                <p className="form-message">
+                  {customsAssessment.hs_code_provided ? 'An HS code was provided.' : 'No HS code was provided.'}
+                  {' '}HS-code requirements and cargo restrictions are not automatically evaluated because no rules source is configured.
+                </p>
+              </>}
+          {customsDocuments.some((documentRecord) => documentRecord.status === 'PENDING') && (
+            <p className="form-message" role="status">Review all uploaded documents before setting this status.</p>
+          )}
+          {!isLoadingCustomsDocuments && missingRequiredCustomsDocuments.length > 0 && (
+            <p className="form-message" role="status">The Commercial Invoice and Packing List must both be uploaded and approved before setting this status.</p>
+          )}
+          <label htmlFor="customs-review-status">Customs status</label>
+          <select
+            id="customs-review-status"
+            value={customsStatus}
+            onChange={(event) => setCustomsStatus(event.target.value)}
+          >
+            <option value="PENDING_VERIFICATION">Pending Verification</option>
+            <option value="VALID">Valid</option>
+            <option value="WARNING">Warning</option>
+            <option value="RESTRICTED">Restricted</option>
+          </select>
+          <label htmlFor="customs-status-comment">Admin note</label>
+          <textarea
+            id="customs-status-comment"
+            maxLength={1000}
+            value={customsStatusComment}
+            placeholder="Required for Warning or Restricted."
+            onChange={(event) => setCustomsStatusComment(event.target.value)}
+          />
+          {customsStatusError && <p className="form-message" role="alert">{customsStatusError}</p>}
+          <button
+            type="submit"
+            className="primary-button"
+            disabled={
+              isSavingCustomsStatus ||
+              customsStatus === 'PENDING_VERIFICATION' ||
+              customsDocuments.some((documentRecord) => documentRecord.status === 'PENDING') ||
+              missingRequiredCustomsDocuments.length > 0
+            }
+          >
+            {isSavingCustomsStatus ? 'Saving…' : 'Save customs status'}
+          </button>
+        </form>
+
+        {quote.priceChanged && (
+          <p className="form-message" role="alert">
+            Pricing changed after submission. Review the latest price before approval.
+          </p>
+        )}
+        {quote.marginChanged && (
+          <p className="customer-change-message" role="alert">
+            Margin changed after submission. Review the latest target margin and selling price.
+          </p>
+        )}
+        {quote.livePricingSummary && quote.originalPricingSummary && (
+          <div className="customer-change-comparison">
+            <span><strong>Old quotation:</strong> {formatUsd(quote.originalPricingSummary.total_quotation_usd)}</span>
+            <span><strong>Latest quotation:</strong> {formatUsd(quote.livePricingSummary.total_quotation_usd)}</span>
+            <span><strong>Old margin:</strong> {quote.originalPricingSummary.target_margin_percent.toFixed(2)}%</span>
+            <span><strong>Latest margin:</strong> {quote.livePricingSummary.target_margin_percent.toFixed(2)}%</span>
+          </div>
+        )}
+        <div className="verify-action-section">
+          <label htmlFor="admin-quote-comment">Admin comment</label>
+          <textarea
+            id="admin-quote-comment"
+            value={adminComment}
+            maxLength={1000}
+            placeholder="Add a review note, route change request, or approval note..."
+            onChange={(event) => setAdminComment(event.target.value)}
+          />
+          <div className="revision-admin-fields">
+            <label>
+              Change reason
+              <select value={changeReason} onChange={(event) => setChangeReason(event.target.value)}>
+                <option value="PRICE_UPDATE">Price update</option>
+                <option value="WEATHER_ALERT">Weather alert</option>
+                <option value="ROUTE_CHANGE">Route change</option>
+                <option value="OTHER">Other</option>
+              </select>
+            </label>
+            <label>
+              Valid for (hours)
+              <input type="number" min="1" max="168" value={expiresHours} onChange={(event) => setExpiresHours(Number(event.target.value))} />
+            </label>
+            <label>
+              Alternative routes or dates customers can select (one per line)
+              <textarea value={alternativeText} onChange={(event) => setAlternativeText(event.target.value)} placeholder="Via Singapore — 14 May&#10;Via Colombo — 16 May" />
+              <small>Use Admin comment for the full explanation. Each line here becomes a separate selectable option for the customer.</small>
+            </label>
+          </div>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={isUpdating || !adminComment.trim()}
+            onClick={handleRevisionRequest}
+          >
+            Request revision / Send alert
+          </button>
+        </div>
 
         <div className="verify-action-section">
           <span className="verify-action-title">Verify & Update Status:</span>
@@ -1277,31 +2303,23 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
               type="button"
               className={`verify-btn btn-approve ${currentStatus === 'Approved' ? 'active' : ''}`}
               disabled={isUpdating || currentStatus === 'Approved'}
-              onClick={() => handleStatusChange('Approved')}
+              onClick={() => handleStatusChange('APPROVED')}
             >
               <Icon name="check" size={14} /> Approve
             </button>
             <button
               type="button"
-              className={`verify-btn btn-verified ${currentStatus === 'Verified' ? 'active' : ''}`}
-              disabled={isUpdating || currentStatus === 'Verified'}
-              onClick={() => handleStatusChange('Verified')}
+              className={`verify-btn btn-review ${currentStatus === 'Changes Requested' ? 'active' : ''}`}
+              disabled={isUpdating || currentStatus === 'Changes Requested'}
+              onClick={() => handleStatusChange('CHANGES_REQUESTED')}
             >
-              <Icon name="check" size={14} /> Verify
-            </button>
-            <button
-              type="button"
-              className={`verify-btn btn-review ${currentStatus === 'In Review' ? 'active' : ''}`}
-              disabled={isUpdating || currentStatus === 'In Review'}
-              onClick={() => handleStatusChange('In Review')}
-            >
-              <Icon name="clock" size={14} /> In Review
+              <Icon name="clock" size={14} /> Changes Requested
             </button>
             <button
               type="button"
               className={`verify-btn btn-pending ${currentStatus === 'Pending' ? 'active' : ''}`}
-              disabled={isUpdating || currentStatus === 'Pending'}
-              onClick={() => handleStatusChange('Pending')}
+              disabled={isUpdating || currentStatus === 'Submitted'}
+              onClick={() => handleStatusChange('PENDING_APPROVAL')}
             >
               Pending
             </button>
@@ -1309,7 +2327,7 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
               type="button"
               className={`verify-btn btn-reject ${currentStatus === 'Rejected' ? 'active' : ''}`}
               disabled={isUpdating || currentStatus === 'Rejected'}
-              onClick={() => handleStatusChange('Rejected')}
+              onClick={() => handleStatusChange('CANCELLED')}
             >
               <Icon name="close" size={14} /> Reject
             </button>
@@ -1321,6 +2339,8 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus }) {
         </div>
       </section>
     </div>
+    {previewDocument && <CustomsDocumentPreview documentRecord={previewDocument} onClose={() => setPreviewDocument(null)} />}
+    </>
   )
 }
 
@@ -1411,11 +2431,30 @@ function RouteTrackerModal({ quote, onClose }) {
       <section className="quote-modal route-tracker-modal" role="dialog" aria-modal="true" aria-labelledby="tracker-modal-title">
         <div className="modal-heading">
           <div>
-            <div className="form-kicker">MARITIME ROUTE TRACKER & ETA</div>
+            <div className="form-kicker">LIVE SHIPMENT TRACKING</div>
             <h2 id="tracker-modal-title">{quote.id} • {quote.origin} ➔ {quote.destination}</h2>
+            <p className="tracker-customer-label">
+              {quote.company} · {quote.cargo} · {quote.containers} container{quote.containers === 1 ? '' : 's'}
+              {quote.customerEmail ? ` · ${quote.customerEmail}` : ''}
+            </p>
           </div>
           <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
         </div>
+
+        <section className="tracker-map-section" aria-label="Shipment route map">
+          <h3>Route map</h3>
+          <Suspense fallback={<div className="route-map tracker-osm-route-map map-loading">Loading map…</div>}>
+            <RouteMap
+              routes={[{
+                route_id: quote.routeId,
+                origin: quote.origin,
+                destination: quote.destination,
+              }]}
+              selectedRouteId={quote.routeId}
+              className="tracker-osm-route-map"
+            />
+          </Suspense>
+        </section>
 
         <div className="tracker-summary-card">
           <div className="tracker-header-badge">
@@ -1546,17 +2585,24 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const [isRefreshing, setIsRefreshing] = useState(false)
+  const [quoteActionError, setQuoteActionError] = useState('')
+  const [quoteActionMessage, setQuoteActionMessage] = useState('')
+  const [activeQuoteActionId, setActiveQuoteActionId] = useState(null)
+  const [comparisonQuoteId, setComparisonQuoteId] = useState(null)
   const displayName = user.full_name || user.email.split('@')[0]
   const [currentDateTime] = useState(() => new Date())
+  const welcome = getTimeBasedWelcome(currentDateTime)
   const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
   const currentDate = currentDateTime.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
   const pageTitle = activePage === 'tracking'
-    ? 'Tracking'
+    ? 'Live Tracking'
     : activePage === 'profile'
       ? 'My profile'
       : activePage === 'support'
         ? 'Support'
-        : 'Dashboard'
+        : activePage === 'feedback'
+          ? 'Feedback'
+          : 'Dashboard'
 
   const refreshData = useCallback(async () => {
     setIsRefreshing(true)
@@ -1613,17 +2659,64 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
       ? routes.filter((route) =>
         route.origin.toLowerCase().includes(normalizedOriginFilter) &&
         route.destination.toLowerCase().includes(normalizedDestinationFilter)
-      )
+      ).sort((left, right) => {
+        const leftRank = Number.isFinite(left.recommendation_rank)
+          ? left.recommendation_rank
+          : Number.MAX_SAFE_INTEGER
+        const rightRank = Number.isFinite(right.recommendation_rank)
+          ? right.recommendation_rank
+          : Number.MAX_SAFE_INTEGER
+        return leftRank - rightRank
+      })
       : [],
     [routes, normalizedOriginFilter, normalizedDestinationFilter],
   )
+  const shippingLaneCount = useMemo(
+    () => new Set(routes.map((route) => JSON.stringify([
+      route.origin.trim().toLowerCase(),
+      route.destination.trim().toLowerCase(),
+    ]))).size,
+    [routes],
+  )
+  const matchingRouteGroups = useMemo(() => {
+    const groups = new Map()
+    matchingRoutes.forEach((route) => {
+      const key = JSON.stringify([
+        route.origin.trim().toLowerCase(),
+        route.destination.trim().toLowerCase(),
+      ])
+      const group = groups.get(key)
+      if (group) {
+        group.routes.push(route)
+      } else {
+        groups.set(key, {
+          key,
+          origin: route.origin,
+          destination: route.destination,
+          routes: [route],
+        })
+      }
+    })
+    return [...groups.values()]
+  }, [matchingRoutes])
   const activeRoute = matchingRoutes.find((route) => route.route_id === activeRouteId)
   const filteredQuotes = useMemo(() => {
     return quotes.filter((q) => {
       const matchesText = `${q.id} ${q.route} ${q.cargo} ${q.dayOfWeek} ${q.date}`.toLowerCase().includes(quoteQuery.toLowerCase())
-      return matchesText && (quoteStatusFilter === 'All statuses' || q.status === quoteStatusFilter)
+      const matchesStatus = quoteStatusFilter === 'All statuses'
+        || (quoteStatusFilter === 'Changed'
+          ? q.priceChanged || q.marginChanged || q.weatherChanged
+          : q.status === quoteStatusFilter)
+      return matchesText && matchesStatus
     })
   }, [quotes, quoteQuery, quoteStatusFilter])
+  const revisionCount = useMemo(
+    () => quotes.filter((quote) => ['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus)).length,
+    [quotes],
+  )
+  const activeRouteWeatherRisk = activeRoute
+    ? getRouteWeatherRisk(activeRoute)
+    : null
 
   function returnToDashboard() {
     setActivePage('dashboard')
@@ -1656,6 +2749,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
       body: JSON.stringify({
         route_id: form.route_id,
         cargo_type: form.cargo_type,
+        hs_code: form.hs_code.trim() || null,
         containers: Number(form.containers),
       }),
     })
@@ -1663,6 +2757,106 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
     setQuotes((current) => [newQuote, ...current])
     setCreatedQuoteForPdf(newQuote)
     setShowQuoteForm(false)
+    setQuoteActionError('')
+    try {
+      await uploadSupportingDocuments(result.id, form.supportingFiles)
+    } catch (uploadError) {
+      setQuoteActionError(
+        `Quotation ${newQuote.id} was created, but a supporting document could not be uploaded. Open its Supporting documents section to upload the missing file. ${uploadError.message}`,
+      )
+    }
+  }
+
+  async function recheckCustomerQuote(quoteRawId) {
+    setQuoteActionError('')
+    setQuoteActionMessage('')
+    setActiveQuoteActionId(quoteRawId)
+    try {
+      const result = await apiRequest(`/api/quotations/${quoteRawId}/recheck`, {
+        method: 'POST',
+      })
+      const updated = quoteFromApi(result.quotation)
+      setQuotes((current) => current.map((quote) => (
+        quote.rawId === quoteRawId ? updated : quote
+      )))
+      setComparisonQuoteId(quoteRawId)
+      setQuoteActionMessage(
+        updated.priceChanged || updated.weatherChanged
+          ? 'Changes detected. Review the latest price/weather, then resubmit.'
+          : 'No price or weather changes detected.',
+      )
+    } catch (error) {
+      setQuoteActionError(error.message)
+    } finally {
+      setActiveQuoteActionId(null)
+    }
+  }
+
+  async function resubmitCustomerQuote(quoteRawId, revisionPayload = { action: 'ACCEPT' }) {
+    setQuoteActionError('')
+    setQuoteActionMessage('')
+    setActiveQuoteActionId(quoteRawId)
+    try {
+      const result = await apiRequest(`/api/quotations/${quoteRawId}/respond`, {
+        method: 'POST',
+        body: JSON.stringify(revisionPayload),
+      })
+      const newQuote = quoteFromApi(result.quotation)
+      setQuotes((current) => current.map((quote) => quote.rawId === quoteRawId ? newQuote : quote))
+      setComparisonQuoteId(null)
+      setQuoteActionMessage(result.message)
+    } catch (error) {
+      setQuoteActionError(error.message)
+    } finally {
+      setActiveQuoteActionId(null)
+    }
+  }
+
+  async function cancelCustomerQuote(quoteRawId) {
+    if (!window.confirm('Cancel this quotation without penalty?')) return
+    setQuoteActionError('')
+    setActiveQuoteActionId(quoteRawId)
+    try {
+      const result = await apiRequest(`/api/quotations/${quoteRawId}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'CANCEL' }),
+      })
+      const updated = quoteFromApi(result.quotation)
+      setQuotes((current) => current.map((quote) => quote.rawId === quoteRawId ? updated : quote))
+      setQuoteActionMessage(result.message)
+    } catch (error) {
+      setQuoteActionError(error.message)
+    } finally {
+      setActiveQuoteActionId(null)
+    }
+  }
+
+  async function recheckAllCustomerQuotes() {
+    setQuoteActionError('')
+    setQuoteActionMessage('')
+    setActiveQuoteActionId('all')
+    try {
+      const result = await apiRequest('/api/quotations/recheck-all', {
+        method: 'POST',
+      })
+      const changedQuotes = result.changed_quotations.map(quoteFromApi)
+      const changedIds = new Set(changedQuotes.map((quote) => quote.rawId))
+      setQuotes((current) => current.map((quote) => {
+        const changed = changedQuotes.find((item) => item.rawId === quote.rawId)
+        return changed || quote
+      }))
+      setQuoteActionMessage(
+        result.changed_count
+          ? `${result.changed_count} unbooked quotation${result.changed_count === 1 ? '' : 's'} changed. Review and resubmit before booking. ${result.skipped_count} booked or past quotation${result.skipped_count === 1 ? ' was' : 's were'} left unchanged.`
+          : `All ${result.unchanged_count} unbooked quotation${result.unchanged_count === 1 ? '' : 's'} are unchanged. ${result.skipped_count} booked or past quotation${result.skipped_count === 1 ? ' was' : 's were'} left unchanged.`,
+      )
+      if (changedIds.size) setQuoteStatusFilter('Changed')
+      setComparisonQuoteId(changedQuotes[0]?.rawId || null)
+    } catch (error) {
+      setQuoteActionError(error.message)
+    } finally {
+      setActiveQuoteActionId(null)
+    }
   }
 
   return (
@@ -1675,8 +2869,9 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
         <span className="customer-sidebar-label">WORKSPACE</span>
         <nav className="customer-nav" aria-label="Customer navigation">
           <button className={activePage === 'dashboard' ? 'active' : ''} type="button" aria-label="Dashboard" title="Dashboard" aria-current={activePage === 'dashboard' ? 'page' : undefined} onClick={returnToDashboard}><Icon name="grid" size={18} /><span>Dashboard</span></button>
-          <button className={activePage === 'tracking' ? 'active' : ''} type="button" aria-label="Tracking" title="Tracking" aria-current={activePage === 'tracking' ? 'page' : undefined} onClick={() => { setActivePage('tracking'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="compass" size={18} /><span>Tracking</span></button>
+          <button className={activePage === 'tracking' ? 'active' : ''} type="button" aria-label="Live Tracking" title="Live Tracking" aria-current={activePage === 'tracking' ? 'page' : undefined} onClick={() => { setActivePage('tracking'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="compass" size={18} /><span>Live Tracking</span>{revisionCount > 0 && <b className="nav-badge">{revisionCount}</b>}</button>
           <button className={activePage === 'profile' ? 'active' : ''} type="button" aria-label="Profile" title="Profile" aria-current={activePage === 'profile' ? 'page' : undefined} onClick={() => { setActivePage('profile'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="users" size={18} /><span>Profile</span></button>
+          <button className={activePage === 'feedback' ? 'active' : ''} type="button" aria-label="Feedback" title="Feedback" aria-current={activePage === 'feedback' ? 'page' : undefined} onClick={() => { setActivePage('feedback'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="mail" size={18} /><span>Feedback</span></button>
           <button className={activePage === 'support' ? 'active' : ''} type="button" aria-label="Support" title="Support" aria-current={activePage === 'support' ? 'page' : undefined} onClick={() => { setActivePage('support'); window.scrollTo({ top: 0, behavior: 'smooth' }) }}><Icon name="mail" size={18} /><span>Support</span></button>
         </nav>
         <div className="customer-sidebar-footer">
@@ -1708,14 +2903,14 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
         <main className="customer-content">
         {authNotice && <p className="account-notice" role="status">{authNotice}</p>}
         {activePage === 'dashboard' && <section className="customer-welcome">
-          <div><div className="form-kicker">AMFO CUSTOMER ACCOUNT</div><h1>Welcome, {displayName.split(' ')[0]}</h1><p>Explore shipping lanes, track routes in real time, and manage your freight requests.</p></div>
+          <div><div className="form-kicker">AMFO CUSTOMER ACCOUNT</div><h1>{welcome.greeting}, {displayName.split(' ')[0]}</h1><p>{welcome.message} Explore shipping lanes and manage your freight requests.</p></div>
           <button className="primary-button" type="button" onClick={() => { setSelectedRouteId(''); setShowQuoteForm(true) }} disabled={!routes.length}><Icon name="plus" size={17} /> Request a quote</button>
         </section>}
         {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
         {dataError && <p className="logout-error" role="alert">{dataError}</p>}
         {createdQuoteForPdf && <div className="quote-created-notice" role="status">
           <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
-          <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf)}>
+          <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf, routes.find((route) => route.route_id === createdQuoteForPdf.routeId))}>
             <Icon name="download" size={14} /> Download PDF
           </button>
           <button type="button" className="dismiss-notice" onClick={() => setCreatedQuoteForPdf(null)}>Dismiss</button>
@@ -1741,13 +2936,13 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               <div className="profile-address"><span>Address</span><strong>{user.address || 'Not provided'}</strong></div>
             </div>
           </section>
-        </> : activePage === 'support' ? <SupportPage /> : <>
+        </> : activePage === 'feedback' ? <FeedbackPage /> : activePage === 'support' ? <SupportPage /> : <>
         {activePage === 'dashboard' && <>
-        <section className="customer-insights" aria-label="Route intelligence overview">
+        <section className="customer-insights" aria-label="Account and shipping overview">
           <article><span>My quotations</span><strong>{quotes.length}</strong><small>Total requests submitted</small></article>
           <article><span>Awaiting review</span><strong>{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</strong><small>Pending or in review</small></article>
           <article><span>Approved</span><strong>{quotes.filter((quote) => quote.status === 'Approved' || quote.status === 'Verified').length}</strong><small>Approved or verified requests</small></article>
-          <article><span>Available routes</span><strong>{routes.length}</strong><small>Shipping options to explore</small></article>
+          <article><span>Shipping lanes</span><strong>{shippingLaneCount.toLocaleString()}</strong><small>{routes.length.toLocaleString()} route options to compare</small></article>
         </section>
 
         <section className="customer-section">
@@ -1755,11 +2950,12 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
             <div>
               <div className="form-kicker">PLAN YOUR SHIPMENT</div>
               <h2>Available shipping routes</h2>
-              <p>Enter an origin and destination to find matching shipping routes.</p>
+              <p>Search a shipping lane once, then compare its recommended route and alternatives.</p>
             </div>
+
             <span className="route-total">
               {normalizedOriginFilter && normalizedDestinationFilter
-                ? `${matchingRoutes.length} matching routes`
+                ? `${matchingRouteGroups.length} lane${matchingRouteGroups.length === 1 ? '' : 's'} · ${matchingRoutes.length} option${matchingRoutes.length === 1 ? '' : 's'}`
                 : 'Enter both places to search'}
             </span>
           </div>
@@ -1798,40 +2994,79 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
             </label>
           </div>
 
-          <div className="customer-route-results" aria-label="Matching routes">
+          <div className="customer-route-results" aria-label="Matching routes grouped by shipping lane">
             {!routes.length
               ? <p className="customer-empty">Loading route catalog…</p>
               : !normalizedOriginFilter || !normalizedDestinationFilter
                 ? <p className="customer-empty">Enter both an origin and destination to find available routes.</p>
-              : matchingRoutes.length
-                ? matchingRoutes.map((route) => (
-                  <button
-                    className={`customer-route-option${activeRouteId === route.route_id ? ' active' : ''}`}
-                    key={route.route_id}
-                    type="button"
-                    aria-pressed={activeRouteId === route.route_id}
-                    onClick={() => setActiveRouteId(route.route_id)}
-                  >
-                    <span><strong>{route.origin} <i>→</i> {route.destination}</strong><small>{route.route_type} · {route.transit_days} days · {route.distance_nm.toLocaleString()} nm</small></span>
-                    <span className="route-option-price">
-                      {route.selling_price_per_container_usd != null
-                        ? formatUsd(route.selling_price_per_container_usd)
-                        : 'Pricing unavailable'}
-                      <small>{route.pricing_status === 'success' ? '/ container' : 'Not quotable'}</small>
-                    </span>
-                  </button>
+              : matchingRouteGroups.length
+                ? matchingRouteGroups.map((group) => (
+                  <section className="customer-route-group" key={group.key} aria-label={`${group.origin} to ${group.destination} route options`}>
+                    <div className="customer-route-group-heading">
+                      <strong>{group.origin} <i>→</i> {group.destination}</strong>
+                      <span>{group.routes.length} option{group.routes.length === 1 ? '' : 's'}</span>
+                    </div>
+                    {group.routes.map((route) => {
+                      const weatherRisk = getRouteWeatherRisk(route)
+                      const recommendationLabel = getRouteRecommendationLabel(route)
+                      return (
+                        <button
+                          className={`customer-route-option${activeRouteId === route.route_id ? ' active' : ''}`}
+                          key={route.route_id}
+                          type="button"
+                          aria-pressed={activeRouteId === route.route_id}
+                          aria-label={`Select ${route.route_id}, ${recommendationLabel} route`}
+                          onClick={() => setActiveRouteId(route.route_id)}
+                        >
+                          <span>
+                            <strong>{route.route_id}</strong>
+                            <small>{route.transit_days} days · {route.distance_nm.toLocaleString()} nm · {route.transshipments === 0 ? 'Direct' : `${route.transshipments} transshipment${route.transshipments === 1 ? '' : 's'}`}</small>
+                            <span className={`route-option-rank route-option-rank-${recommendationLabel.toLowerCase()}`}>
+                              {recommendationLabel}
+                            </span>
+                            <span className={`route-option-weather route-weather-${weatherRisk.className}`}>
+                              Weather risk · {weatherRisk.label}
+                            </span>
+                          </span>
+                          <span className="route-option-price">
+                            {route.selling_price_per_container_usd != null
+                              ? formatUsd(route.selling_price_per_container_usd)
+                              : 'Pricing unavailable'}
+                            <small>{route.pricing_status === 'success' ? '/ container' : 'Not quotable'}</small>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </section>
                 ))
                 : <p className="customer-empty">Route unavailable from “{originFilter.trim()}” to “{destinationFilter.trim()}”.</p>}
           </div>
 
+          {matchingRoutes.length > 0 && (
+            <Suspense fallback={<div className="route-map customer-osm-route-map map-loading">Loading map…</div>}>
+              <RouteMap
+                routes={matchingRoutes}
+                selectedRouteId={activeRouteId}
+                className="customer-osm-route-map"
+              />
+            </Suspense>
+          )}
+
           {activeRoute && <article className="customer-route-card customer-route-detail">
-            <div className="customer-route-top"><span className="route-symbol"><Icon name="ship" size={17} /></span><span className="route-id">{activeRoute.route_id}</span></div>
+            <div className="customer-route-top">
+              <span className="route-symbol"><Icon name="ship" size={17} /></span>
+              <span className="route-id">{activeRoute.route_id}</span>
+              <span className={`route-recommendation route-recommendation-${getRouteRecommendationLabel(activeRoute).toLowerCase()}`}>
+                {getRouteRecommendationLabel(activeRoute)}
+              </span>
+            </div>
             <h3>{activeRoute.origin} <span>→</span> {activeRoute.destination}</h3>
             <p className="customer-route-ports">{activeRoute.origin_port} <Icon name="arrow" size={13} /> {activeRoute.destination_port}</p>
             <div className="customer-route-facts">
               <span><strong>{activeRoute.transit_days} days</strong><small>Estimated transit</small></span>
               <span><strong>{activeRoute.distance_nm.toLocaleString()} nm</strong><small>Distance</small></span>
               <span><strong>{activeRoute.transshipments}</strong><small>Transshipments</small></span>
+              <span className={`customer-weather-fact route-weather-${activeRouteWeatherRisk.className}`}><strong>{activeRouteWeatherRisk.label}</strong><small>Weather risk</small></span>
             </div>
             <div className="customer-route-price">
               <strong>
@@ -1841,7 +3076,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               </strong>
               <span>{activeRoute.pricing_status === 'success' ? 'Estimated selling price' : 'This route cannot be quoted yet'}</span>
             </div>
-            <PricingBreakdown quote={activeRoute} />
+            <PricingBreakdown quote={activeRoute} customerView />
             <WeatherBreakdown quote={activeRoute} />
             <p className="customer-route-via"><b>Route type:</b> {activeRoute.route_type} • <b>Carrier:</b> {activeRoute.carrier || 'Not provided'} • <b>Via:</b> {activeRoute.via_ports.join(', ') || (activeRoute.transshipments === 0 ? 'Direct' : 'Not provided')}</p>
             <button
@@ -1861,15 +3096,46 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
         <section className="customer-welcome customer-page-welcome">
           <div><div className="form-kicker">SHIPMENT OVERVIEW</div><h1>Track your shipments</h1><p>Review quotation decisions, shipment status, and estimated arrival details in one place.</p></div>
         </section>
+        {revisionCount > 0 && (
+          <section className="revision-alert-banner" role="alert">
+            <div>
+              <strong>{revisionCount} quotation{revisionCount === 1 ? '' : 's'} require your review</strong>
+              <p>The admin has updated prices, weather, or route terms.</p>
+            </div>
+            <button type="button" onClick={() => setQuoteStatusFilter('In Review')}>Review changes</button>
+          </section>
+        )}
         <section className="customer-section customer-quotes">
           <div className="customer-section-heading">
             <div>
-              <div className="form-kicker">YOUR REQUESTS & TRACKING</div>
-              <h2>Quotations & Route Tracking</h2>
-              <p>Monitor your quote verification status and track shipment milestones & ETA.</p>
+              <div className="form-kicker">LIVE SHIPMENT TRACKING</div>
+              <h2>Your shipments & route status</h2>
+              <p>View route maps, the latest shipment status, and estimated arrival for your quotations.</p>
             </div>
             <span className="route-total">{filteredQuotes.length} of {quotes.length} requests</span>
           </div>
+
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={activeQuoteActionId === 'all'}
+            onClick={recheckAllCustomerQuotes}
+          >
+            <Icon name="settings" size={13} /> Re-check all quotations
+          </button>
+
+          {quoteActionError && (
+            <div className="customer-action-notice error" role="alert">
+              <span>{quoteActionError}</span>
+              <button type="button" aria-label="Dismiss error message" onClick={() => setQuoteActionError('')}><Icon name="close" size={14} /></button>
+            </div>
+          )}
+          {quoteActionMessage && (
+            <div className="customer-action-notice" role="status">
+              <span>{quoteActionMessage}</span>
+              <button type="button" aria-label="Dismiss notification" onClick={() => setQuoteActionMessage('')}><Icon name="close" size={14} /></button>
+            </div>
+          )}
 
           <div className="customer-search-toolbar">
             <div className="search-field customer-search-field">
@@ -1890,31 +3156,78 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               <option>All statuses</option>
               <option>Pending</option>
               <option>In Review</option>
-              <option>Verified</option>
               <option>Approved</option>
               <option>Rejected</option>
+              <option>Resubmitted</option>
+              <option>Changed</option>
             </select>
           </div>
 
           {filteredQuotes.length
-            ? <div className="customer-quote-list">{filteredQuotes.map((quote) => <article className="customer-quote-row" key={quote.id}>
+            ? <div className="customer-quote-list">{filteredQuotes.map((quote) => <article className={`customer-quote-row ${['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus) ? 'revision-quote-row' : ''}`} key={quote.id}>
                 <span className="customer-quote-id">{quote.id}<small>{quote.dayOfWeek}</small></span>
                 <span>
                   <strong>{quote.route}</strong>
                   <small>{quote.cargo} · {quote.containers} {quote.containers > 1 ? 'containers' : 'container'} · {quote.date}</small>
+                  <small>HS code: {quote.hsCode || 'Not provided'}</small>
+                  <small>
+                    Customs status: {quote.customsStatus}
+                    {quote.customsStatusComment ? ` · ${quote.customsStatusComment}` : ''}
+                  </small>
                   <small className="eta-badge">ETA: {quote.etaFull} ({quote.transitDays} days)</small>
                   <small className="shipment-state-line">Shipment: {quote.shipmentStatus}{quote.shipmentUpdatedAt ? ` · Updated ${quote.shipmentUpdatedAt}` : ''}</small>
-                  <PricingBreakdown quote={quote} />
+                  <PricingBreakdown quote={quote} customerView />
                   <WeatherBreakdown quote={quote} />
+                  {['APPROVED', 'RESUBMITTED'].includes(quote.canonicalStatus) && (
+                    <QuotationFeedback key={quote.rawId} quote={quote} />
+                  )}
+                  <CustomerCustomsDocuments key={`${user.id}:${quote.rawId}`} quote={quote} />
+                  {quote.adminComment && !['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus) && (
+                    <p className="customer-admin-message">
+                      <strong>Admin message:</strong> {quote.adminComment}
+                    </p>
+                  )}
+                  {(quote.priceChanged || quote.weatherChanged) && (
+                    <p className="customer-change-message" role="alert">
+                      Price or weather changed after submission. Re-check and resubmit.
+                    </p>
+                  )}
+                  {quote.marginChanged && (
+                    <p className="customer-change-message" role="alert">
+                      Margin changed after submission. Review the latest target margin and selling price.
+                    </p>
+                  )}
+                  {comparisonQuoteId === quote.rawId && (
+                    <RecheckComparison quote={quote} onClose={() => setComparisonQuoteId(null)} />
+                  )}
+                  {['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus) && (
+                    <CustomerRevisionForm
+                      quote={quote}
+                      routes={routes}
+                      isSubmitting={activeQuoteActionId === quote.rawId}
+                      onSubmit={(revision) => resubmitCustomerQuote(quote.rawId, revision)}
+                      onCancel={() => cancelCustomerQuote(quote.rawId)}
+                    />
+                  )}
                 </span>
                 <strong className="customer-quote-amount">{quote.amount}</strong>
                 <span className={`status-pill status-${quote.status.toLowerCase().replace(/\s+/g, '-')}`}><i />{quote.status}</span>
                 <span className="customer-quote-actions">
+                  {quote.shipmentStatus === 'Not booked'
+                    ? <button
+                      type="button"
+                      className="track-route-button"
+                      disabled={activeQuoteActionId === quote.rawId}
+                      onClick={() => recheckCustomerQuote(quote.rawId)}
+                    >
+                      <Icon name="settings" size={13} /> Re-check latest
+                    </button>
+                    : <small className="shipment-state-line">Price locked at booking</small>}
                   <button
                     type="button"
                     className="download-pdf-button"
                     aria-label={`Download quotation ${quote.id} as PDF`}
-                    onClick={() => downloadQuotationPdf(quote)}
+                    onClick={() => downloadQuotationPdf(quote, routes.find((route) => route.route_id === quote.routeId))}
                   >
                     <Icon name="download" size={13} /> PDF
                   </button>
@@ -1946,6 +3259,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [routes, setRoutes] = useState([])
   const [pricingRecords, setPricingRecords] = useState([])
   const [weatherRecords, setWeatherRecords] = useState([])
+  const [feedbackRecords, setFeedbackRecords] = useState([])
   const [customerCount, setCustomerCount] = useState(0)
   const [usersList, setUsersList] = useState([])
   const [userSearchQuery, setUserSearchQuery] = useState('')
@@ -1962,6 +3276,13 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     return formatDateInput(date)
   })
   const [quoteTrendEnd, setQuoteTrendEnd] = useState(() => formatDateInput(new Date()))
+  const [profitRange, setProfitRange] = useState('7d')
+  const [profitRangeStart, setProfitRangeStart] = useState(() => {
+    const date = new Date()
+    date.setDate(date.getDate() - 6)
+    return formatDateInput(date)
+  })
+  const [profitRangeEnd, setProfitRangeEnd] = useState(() => formatDateInput(new Date()))
   const [showQuoteForm, setShowQuoteForm] = useState(false)
   const [showAccountForm, setShowAccountForm] = useState(false)
   const [selectedQuote, setSelectedQuote] = useState(null)
@@ -1989,11 +3310,13 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [isSavingWeather, setIsSavingWeather] = useState(false)
   const [weatherError, setWeatherError] = useState('')
   const [weatherNotice, setWeatherNotice] = useState('')
+  const [feedbackError, setFeedbackError] = useState('')
+  const [isLoadingFeedback, setIsLoadingFeedback] = useState(false)
 
   const [currentDateTime] = useState(() => new Date())
   const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
   const currentDate = currentDateTime.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
-  const greeting = 'Welcome'
+  const welcome = getTimeBasedWelcome(currentDateTime)
   const greetingKicker = 'OPERATIONS OVERVIEW'
 
   async function loadUsers() {
@@ -2006,16 +3329,31 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     }
   }
 
+  const loadFeedbackRecords = useCallback(async () => {
+    setFeedbackError('')
+    setIsLoadingFeedback(true)
+    try {
+      const result = await apiRequest('/api/admin/feedback')
+      setFeedbackRecords(result.feedback)
+    } catch (error) {
+      setFeedbackError(error.message)
+    } finally {
+      setIsLoadingFeedback(false)
+    }
+  }, [])
+
   const refreshData = useCallback(async () => {
     setIsRefreshing(true)
     setRouteError('')
     setQuoteError('')
+    setFeedbackError('')
     const results = await Promise.allSettled([
       apiRequest('/api/routes'),
       apiRequest('/api/admin/quotations'),
       apiRequest('/api/admin/users'),
       apiRequest('/api/admin/pricing'),
       apiRequest('/api/admin/weather'),
+      apiRequest('/api/admin/feedback'),
     ])
     if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
     else setRouteError(results[0].reason.message)
@@ -2030,6 +3368,8 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     else setPricingError(results[3].reason.message)
     if (results[4].status === 'fulfilled') setWeatherRecords(results[4].value.weather)
     else setWeatherError(results[4].reason.message)
+    if (results[5].status === 'fulfilled') setFeedbackRecords(results[5].value.feedback)
+    else setFeedbackError(results[5].reason.message)
     setIsRefreshing(false)
   }, [])
 
@@ -2041,6 +3381,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       apiRequest('/api/admin/users'),
       apiRequest('/api/admin/pricing'),
       apiRequest('/api/admin/weather'),
+      apiRequest('/api/admin/feedback'),
     ]).then((results) => {
       if (!active) return
       if (results[0].status === 'fulfilled') setRoutes(results[0].value.routes)
@@ -2058,6 +3399,8 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       else setPricingError(results[3].reason.message)
       if (results[4].status === 'fulfilled') setWeatherRecords(results[4].value.weather)
       else setWeatherError(results[4].reason.message)
+      if (results[5].status === 'fulfilled') setFeedbackRecords(results[5].value.feedback)
+      else setFeedbackError(results[5].reason.message)
     })
     return () => { active = false }
   }, [])
@@ -2141,8 +3484,11 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     })
     return Array.from(fastestByLane.values()).slice(0, 3)
   }, [routes])
-  const routePairCount = useMemo(
-    () => new Set(routes.map((route) => `${route.origin}|${route.destination}`)).size,
+  const routePortCount = useMemo(
+    () => new Set(routes.flatMap((route) => [
+      route.origin,
+      route.destination,
+    ].map((location) => String(location || '').trim().toLowerCase()).filter(Boolean))).size,
     [routes],
   )
   const routesWithoutPricing = useMemo(
@@ -2157,21 +3503,128 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     () => routes.filter((route) => route.transshipments === 0).length,
     [routes],
   )
-  const pricedQuoteCount = useMemo(
-    () => quotes.filter((quote) => Number.isFinite(quote.totalProfit)).length,
-    [quotes],
+  const indirectRouteCount = useMemo(
+    () => routes.filter((route) => route.transshipments > 0).length,
+    [routes],
   )
-  const totalQuotedProfit = useMemo(
-    () => quotes.reduce(
-      (total, quote) => total + (Number.isFinite(quote.totalProfit) ? quote.totalProfit : 0),
-      0,
+  const approvedProfitQuotes = useMemo(
+    () => quotes.filter(
+      (quote) => quote.status === 'Approved' && Number.isFinite(quote.totalProfit),
     ),
     [quotes],
+  )
+  const approvedProfitRangeData = useMemo(() => {
+    const today = new Date(currentDateTime)
+    today.setHours(0, 0, 0, 0)
+    const parseDate = (value) => {
+      if (!value) return null
+      const [year, month, day] = value.split('-').map(Number)
+      const date = new Date(year, month - 1, day)
+      return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+        ? date
+        : null
+    }
+
+    let startDate
+    let endDate = new Date(today)
+    endDate.setHours(23, 59, 59, 999)
+    if (profitRange === '7d') {
+      startDate = new Date(today)
+      startDate.setDate(startDate.getDate() - 6)
+    } else if (profitRange === '12m') {
+      startDate = new Date(today.getFullYear(), today.getMonth() - 11, 1)
+    } else {
+      startDate = parseDate(profitRangeStart)
+      endDate = parseDate(profitRangeEnd)
+      if (!startDate || !endDate) return { quotes: [], buckets: [] }
+      startDate.setHours(0, 0, 0, 0)
+      endDate.setHours(23, 59, 59, 999)
+    }
+    const endDay = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate())
+    if (startDate > endDate || endDay > today) {
+      return { quotes: [], buckets: [] }
+    }
+
+    const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    const monthKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+    const inRangeQuotes = approvedProfitQuotes.filter((quote) => {
+      if (!quote.approvedAt) return false
+      const approvedAt = new Date(`${quote.approvedAt.replace(' ', 'T')}Z`)
+      return !Number.isNaN(approvedAt.getTime()) && approvedAt >= startDate && approvedAt <= endDate
+    })
+    const dayCount = Math.floor(
+      (Date.UTC(endDate.getFullYear(), endDate.getMonth(), endDate.getDate())
+        - Date.UTC(startDate.getFullYear(), startDate.getMonth(), startDate.getDate()))
+        / 86400000,
+    ) + 1
+    const useDailyBuckets = profitRange === '7d' || (profitRange === 'custom' && dayCount <= 31)
+    const buckets = []
+
+    if (useDailyBuckets) {
+      const firstDay = new Date(startDate)
+      firstDay.setHours(0, 0, 0, 0)
+      const finalDay = new Date(endDate)
+      finalDay.setHours(0, 0, 0, 0)
+      for (const date = new Date(firstDay); date <= finalDay; date.setDate(date.getDate() + 1)) {
+        buckets.push({
+          key: dateKey(date),
+          label: dayCount <= 7
+            ? date.toLocaleDateString(undefined, { weekday: 'short' })
+            : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+          profit: 0,
+        })
+      }
+    } else {
+      const month = new Date(startDate.getFullYear(), startDate.getMonth(), 1)
+      const finalMonth = new Date(endDate.getFullYear(), endDate.getMonth(), 1)
+      for (; month <= finalMonth; month.setMonth(month.getMonth() + 1)) {
+        buckets.push({
+          key: monthKey(month),
+          label: month.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }),
+          profit: 0,
+        })
+      }
+    }
+    const bucketByKey = new Map(buckets.map((bucket) => [bucket.key, bucket]))
+    inRangeQuotes.forEach((quote) => {
+      const approvedAt = new Date(`${quote.approvedAt.replace(' ', 'T')}Z`)
+      const bucket = bucketByKey.get(useDailyBuckets ? dateKey(approvedAt) : monthKey(approvedAt))
+      if (bucket) bucket.profit += quote.totalProfit
+    })
+    return { quotes: inRangeQuotes, buckets }
+  }, [approvedProfitQuotes, currentDateTime, profitRange, profitRangeEnd, profitRangeStart])
+  const approvedQuotationProfit = approvedProfitRangeData.quotes.reduce(
+    (total, quote) => total + quote.totalProfit,
+    0,
+  )
+  const approvedProfitRangeLabel = profitRange === '7d'
+    ? 'Last 7 days'
+    : profitRange === '12m'
+      ? 'Last 12 months'
+      : `${profitRangeStart || 'Start'} to ${profitRangeEnd || 'End'}`
+  const approvedProfitByMonth = approvedProfitRangeData.buckets
+  const mostRequestedRoutes = useMemo(() => {
+    const counts = new Map()
+    quotes.forEach((quote) => {
+      const routeName = quote.route || 'Unknown route'
+      const current = counts.get(routeName) || { route: routeName, count: 0 }
+      current.count += 1
+      counts.set(routeName, current)
+    })
+    return [...counts.values()]
+      .sort((left, right) => right.count - left.count || left.route.localeCompare(right.route))
+      .slice(0, 5)
+  }, [quotes])
+  const maxApprovedProfit = Math.max(0, ...approvedProfitByMonth.map((month) => month.profit))
+  const maxRequestedRouteCount = Math.max(1, ...mostRequestedRoutes.map((route) => route.count))
+  const approvedProfitMonthTotal = approvedProfitByMonth.reduce(
+    (total, month) => total + month.profit,
+    0,
   )
   const quoteStatusData = useMemo(() => [
     { status: 'Pending', color: '#dfa337' },
     { status: 'In Review', color: '#7185d5' },
-    { status: 'Verified', color: '#338da0' },
+    { status: 'Resubmitted', color: '#338da0' },
     { status: 'Approved', color: '#19836f' },
     { status: 'Rejected', color: '#c45d53' },
   ].map(({ status, color }) => ({
@@ -2295,6 +3748,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
         customer_user_id: Number(form.customer_user_id),
         route_id: form.route_id,
         cargo_type: form.cargo_type,
+        hs_code: form.hs_code.trim() || null,
         containers: Number(form.containers),
       }),
     })
@@ -2303,16 +3757,43 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     setCreatedQuoteForPdf(newQuote)
     setShowQuoteForm(false)
     loadUsers()
+    setDataError('')
+    try {
+      await uploadSupportingDocuments(result.id, form.supportingFiles)
+    } catch (uploadError) {
+      setDataError(
+        `Quotation ${newQuote.id} was created, but a supporting document could not be uploaded. The customer can upload the missing file from their quotation details. ${uploadError.message}`,
+      )
+    }
   }
 
-  async function updateQuoteStatus(quoteRawId, newStatus) {
+  async function updateQuoteStatus(quoteRawId, newStatus, adminComment) {
     const result = await apiRequest(`/api/admin/quotations/${quoteRawId}/status`, {
       method: 'PATCH',
-      body: JSON.stringify({ status: newStatus }),
+      body: JSON.stringify({ status: newStatus, admin_comment: adminComment }),
     })
     const updated = quoteFromApi(result.quotation)
+    updated.priceChanged = result.price_changed
     setQuotes((current) => current.map((q) => (q.rawId === quoteRawId ? updated : q)))
     setSelectedQuote(updated)
+    return updated
+  }
+
+  async function updateQuoteCustomsStatus(quoteRawId, customsStatus, comment) {
+    const result = await apiRequest(
+      `/api/admin/quotations/${quoteRawId}/customs-status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status: customsStatus, comment }),
+      },
+    )
+    const updated = quoteFromApi(result.quotation)
+    updated.customsAssessment = result.customs_assessment
+    setQuotes((current) => current.map((quote) => (
+      quote.rawId === quoteRawId ? updated : quote
+    )))
+    setSelectedQuote(updated)
+    return updated
   }
 
   async function updateShipmentStatus(quoteRawId, newStatus) {
@@ -2590,9 +4071,11 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     { label: 'Dashboard', icon: 'grid' },
     { label: 'Quotations', icon: 'file', count: quotes.length },
     { label: 'Customer Details', icon: 'users', count: customerCount },
+    { label: 'Supporting Documents', icon: 'file' },
     { label: 'Routes', icon: 'ship' },
     { label: 'Pricing Management', icon: 'settings' },
     { label: 'Weather Management', icon: 'cloud' },
+    { label: 'Stakeholder Feedback', icon: 'mail', count: feedbackRecords.length },
     { label: 'My profile', icon: 'settings' },
   ]
 
@@ -2600,6 +4083,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
 
   function navigateTo(item) {
     setActiveNav(item.label)
+    if (item.label === 'Stakeholder Feedback') loadFeedbackRecords()
   }
 
   function returnToDashboard() {
@@ -2630,7 +4114,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
         <div className="sidebar-brand"><Brand inverse /></div>
         <div className="workspace-switcher">
           <div className="workspace-icon">A</div>
-          <div className="workspace-details"><strong>AMFO Logistics</strong><span>Enterprise plan</span></div>
+          <div className="workspace-details"><strong>AMFO Logistics</strong><span>Freight operations</span></div>
           <span className="switcher-caret">⌄</span>
         </div>
         <div className="nav-label">WORKSPACE</div>
@@ -2642,7 +4126,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="support-card"><span className="support-light" /><strong>All systems operational</strong><span>Updated just now</span></div>
+          <div className="support-card"><span className="support-light" /><strong>Operations workspace</strong><span>Refresh to load the latest data</span></div>
           <button className="sidebar-user" onClick={signOut} type="button" aria-label="Sign out" disabled={isLoggingOut}>
             <span className="avatar">AM</span><span className="user-copy"><strong>{displayName}</strong><small>Administrator</small></span><span className="logout-icon">Sign out</span>
           </button>
@@ -2673,14 +4157,14 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
           {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
           {createdQuoteForPdf && <div className="quote-created-notice" role="status">
             <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
-            <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf)}>
+            <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf, routes.find((route) => route.route_id === createdQuoteForPdf.routeId))}>
               <Icon name="download" size={14} /> Download PDF
             </button>
             <button type="button" className="dismiss-notice" onClick={() => setCreatedQuoteForPdf(null)}>Dismiss</button>
           </div>}
           {activeNav === 'Dashboard' && <>
           <section className="welcome-row" id="overview">
-            <div><div className="section-eyebrow">{currentDay.toUpperCase()}, {currentDate.toUpperCase()} <span className="tiny-sun">✳</span> {greetingKicker}</div><h1>{greeting}, {displayName.split(' ')[0]} <span className="wave">✦</span></h1><p>Here’s what’s happening across your freight network today.</p></div>
+            <div><div className="section-eyebrow">{currentDay.toUpperCase()}, {currentDate.toUpperCase()} <span className="tiny-sun">✳</span> {greetingKicker}</div><h1>{welcome.greeting}, {displayName.split(' ')[0]} <span className="wave">✦</span></h1><p>{welcome.message}</p></div>
             <div className="welcome-actions">
               <button className="secondary-button" type="button" onClick={() => { setAccountNotice(''); setShowAccountForm(true) }}><Icon name="users" size={16} /> Create account</button>
               <button className="primary-button" type="button" onClick={() => setShowQuoteForm(true)}><Icon name="plus" size={17} /> New quotation</button>
@@ -2689,10 +4173,10 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
 
           <section className="metrics-grid" aria-label="Business overview">
             <article className="metric-card"><div className="metric-heading"><span>Total quotations</span><span className="metric-icon blue"><Icon name="file" size={17} /></span></div><div className="metric-number">{String(quotes.length).padStart(3, '0')}</div><div className="metric-foot"><span className="metric-neutral">Persistent requests</span></div><div className="metric-spark spark-blue"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
-            <article className="metric-card"><div className="metric-heading"><span>Trade lanes</span><span className="metric-icon teal"><Icon name="ship" size={18} /></span></div><div className="metric-number">{routePairCount}</div><div className="metric-foot"><span className="metric-neutral">{routes.length} options · {directRouteCount} direct</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Total routes</span><span className="metric-icon teal"><Icon name="ship" size={18} /></span></div><div className="metric-number">{routes.length}</div><div className="metric-foot"><span className="metric-neutral">{directRouteCount} direct · {indirectRouteCount} indirect</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Pending review</span><span className="metric-icon amber"><Icon name="clock" size={18} /></span></div><div className="metric-number">{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</div><div className="metric-foot"><span className="metric-neutral">Awaiting verification</span></div><div className="metric-spark spark-amber"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Customer accounts</span><span className="metric-icon violet"><Icon name="users" size={18} /></span></div><div className="metric-number">{customerCount}</div><div className="metric-foot"><span className="metric-neutral">Registered customers</span></div><div className="metric-spark spark-violet"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
-            <article className="metric-card"><div className="metric-heading"><span>Total quoted profit</span><span className="metric-icon teal"><Icon name="check" size={17} /></span></div><div className="metric-number profit-metric-number">{formatUsd(totalQuotedProfit)}</div><div className="metric-foot"><span className="metric-neutral">Across {pricedQuoteCount} priced quotations</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Approved quote profit</span><span className="metric-icon teal"><Icon name="check" size={17} /></span></div><div className="metric-number profit-metric-number">{formatUsd(approvedQuotationProfit)}</div><div className="metric-foot"><span className="metric-neutral">Estimated profit · {approvedProfitRangeData.quotes.length} approved · {approvedProfitRangeLabel}</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
           </section>
 
           <section className="dashboard-charts-grid" aria-label="Quotation insights">
@@ -2790,6 +4274,94 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
             </article>
           </section>
 
+          <section className="dashboard-insights-grid" aria-label="Profit and most requested routes">
+            <article className="panel chart-panel">
+              <div className="chart-panel-heading">
+                <div><h2>Approved quotation profit</h2><p>Estimated profit by approval date · {approvedProfitRangeLabel}</p></div>
+                <div className="chart-period-controls">
+                  <select
+                    className="chart-period-select"
+                    aria-label="Approved quotation profit date range"
+                    value={profitRange}
+                    onChange={(event) => setProfitRange(event.target.value)}
+                  >
+                    <option value="7d">Last 7 days</option>
+                    <option value="12m">Last year (12 months)</option>
+                    <option value="custom">Custom range</option>
+                  </select>
+                  {profitRange === 'custom' && <div className="chart-custom-range">
+                    <label>From
+                      <input
+                        type="date"
+                        value={profitRangeStart}
+                        max={profitRangeEnd || formatDateInput(currentDateTime)}
+                        onChange={(event) => setProfitRangeStart(event.target.value)}
+                      />
+                    </label>
+                    <label>To
+                      <input
+                        type="date"
+                        value={profitRangeEnd}
+                        min={profitRangeStart || undefined}
+                        max={formatDateInput(currentDateTime)}
+                        onChange={(event) => setProfitRangeEnd(event.target.value)}
+                      />
+                    </label>
+                  </div>}
+                  <strong className="chart-total">{formatUsd(approvedProfitMonthTotal)}</strong>
+                </div>
+              </div>
+              {approvedProfitRangeData.quotes.length
+                ? <div className="quote-trend-chart-scroll">
+                  <div
+                    className="profit-trend-chart"
+                    role="img"
+                    aria-label={`Approved quotation profit by period: ${approvedProfitByMonth.map((month) => `${month.label} ${formatUsd(month.profit)}`).join(', ')}`}
+                    style={{
+                      gridTemplateColumns: `repeat(${approvedProfitByMonth.length}, minmax(0, 1fr))`,
+                      minWidth: approvedProfitByMonth.length > 14 ? `${approvedProfitByMonth.length * 42}px` : undefined,
+                    }}
+                  >
+                  {approvedProfitByMonth.map((month) => (
+                    <div className="profit-trend-column" key={month.key} title={`${month.label}: ${formatUsd(month.profit)}`}>
+                      <span className="profit-trend-value">{new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(month.profit)}</span>
+                      <div className="profit-trend-bar-track">
+                        <span
+                          className="profit-trend-bar"
+                          style={{ height: month.profit > 0 && maxApprovedProfit > 0 ? `${Math.max(8, (month.profit / maxApprovedProfit) * 100)}%` : '0%' }}
+                        />
+                      </div>
+                      <span className="quote-trend-day">{month.label}</span>
+                    </div>
+                  ))}
+                  </div>
+                </div>
+                : <p className="quote-trend-empty">{profitRange === 'custom' && (profitRangeStart > profitRangeEnd || profitRangeEnd > formatDateInput(currentDateTime)) ? 'Choose a valid date range up to today.' : 'No approved quotation profit in this date range.'}</p>}
+            </article>
+
+            <article className="panel chart-panel">
+              <div className="chart-panel-heading">
+                <div><h2>Most requested routes</h2><p>Routes with the most quotation requests</p></div>
+                <strong className="chart-total">{quotes.length} requests</strong>
+              </div>
+              {mostRequestedRoutes.length
+                ? <div className="top-routes-chart" role="img" aria-label={`Most requested routes: ${mostRequestedRoutes.map((item) => `${item.route}, ${item.count} requests`).join('; ')}`}>
+                  {mostRequestedRoutes.map((item) => (
+                    <div className="top-route-row" key={item.route} title={`${item.route}: ${item.count} quotation requests`}>
+                      <div className="top-route-label">
+                        <span>{item.route}</span>
+                        <strong>{item.count}</strong>
+                      </div>
+                      <span className="top-route-track">
+                        <span style={{ width: `${(item.count / maxRequestedRouteCount) * 100}%` }} />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                : <p className="quote-trend-empty">Requested routes will appear here when quotations are submitted.</p>}
+            </article>
+          </section>
+
           <section className="dashboard-overview-grid" aria-label="Recent activity and route highlights">
             <article className="panel overview-panel">
               <div className="overview-panel-heading">
@@ -2839,9 +4411,9 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                   <option>All statuses</option>
                   <option>Pending</option>
                   <option>In Review</option>
-                  <option>Verified</option>
                   <option>Approved</option>
                   <option>Rejected</option>
+                  <option>Resubmitted</option>
                 </select>
               </div>
               {quoteError && <p className="quote-error" role="alert">{quoteError}</p>}
@@ -2860,7 +4432,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                   <td><span className="shipment-status-label">{quote.shipmentStatus}</span></td>
                   <td>
                     <div className="table-action-group">
-                      <button className="verify-action-pill" type="button" onClick={() => downloadQuotationPdf(quote)} title={`Download ${quote.id} as PDF`}>
+                      <button className="verify-action-pill" type="button" onClick={() => downloadQuotationPdf(quote, routes.find((route) => route.route_id === quote.routeId))} title={`Download ${quote.id} as PDF`}>
                         <Icon name="download" size={12} /> PDF
                       </button>
                       <button className="verify-action-pill pill-track" type="button" onClick={() => setTrackingQuote(quote)}><Icon name="compass" size={12} /> Track</button>
@@ -2951,7 +4523,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                               <button
                                 type="button"
                                 className="verify-action-pill"
-                                onClick={() => downloadQuotationPdf(latestCustomerQuote)}
+                                onClick={() => downloadQuotationPdf(latestCustomerQuote, routes.find((route) => route.route_id === latestCustomerQuote.routeId))}
                                 title={`Download latest quotation ${latestCustomerQuote.id} as PDF`}
                               >
                                 <Icon name="download" size={12} /> PDF
@@ -2982,6 +4554,40 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
               </div>
           </article>}
 
+          {activeNav === 'Supporting Documents' && <AdminCustomsDocuments />}
+
+          {activeNav === 'Stakeholder Feedback' && <article className="panel users-panel admin-page-panel">
+            <div className="panel-heading">
+              <div>
+                <h2>Stakeholder feedback</h2>
+                <p>Review ratings and comments submitted by signed-in users.</p>
+              </div>
+              <div className="feedback-admin-heading-actions">
+                <span className="badge-count">{feedbackRecords.length} submissions</span>
+                <button className="view-all" type="button" onClick={loadFeedbackRecords} disabled={isLoadingFeedback}>
+                  {isLoadingFeedback ? 'Refreshing…' : 'Refresh'}
+                </button>
+              </div>
+            </div>
+            {feedbackError && <p className="route-error" role="alert">{feedbackError}</p>}
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th>DATE</th><th>STAKEHOLDER</th><th>ROLE</th><th>RATING</th><th>COMMENT</th></tr></thead>
+                <tbody>
+                  {!isLoadingFeedback && feedbackRecords.map((item) => <tr key={item.id}>
+                    <td className="date-cell">{item.created_at}</td>
+                    <td className="customer-cell"><span>{item.full_name || 'Account user'}<small>{item.email}</small></span></td>
+                    <td>{item.role === 'admin' ? 'Administrator' : 'Customer'}</td>
+                    <td><strong>{item.rating} / 5</strong></td>
+                    <td className="feedback-comment-cell">{item.comment}</td>
+                  </tr>)}
+                  {isLoadingFeedback && <tr><td className="empty-row" colSpan="5">Loading customer reports…</td></tr>}
+                  {!isLoadingFeedback && !feedbackRecords.length && <tr><td className="empty-row" colSpan="5">{feedbackError ? 'Customer reports could not be loaded.' : 'No customer reports or feedback have been submitted.'}</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </article>}
+
           {activeNav === 'Routes' && <article className="panel routes-panel admin-page-panel" id="routes">
               <div className="panel-heading"><div><h2>Route & inventory management</h2><p>Add, update, and remove shipping routes. Changes are saved to the route CSV.</p></div><button className="secondary-button" type="button" onClick={() => { setEditingRouteId(''); setRouteForm({ route_id: '', origin: '', destination: '', distance_nm: '', transit_days: '', transshipments: '0', route_type: 'Standard', base_freight_usd: '' }); setRouteError(''); setRouteNotice('') }}><Icon name="plus" size={15} /> Add route</button></div>
               {routeNotice && <p className="account-notice route-notice" role="status">{routeNotice}</p>}
@@ -3010,9 +4616,22 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                 </div>
                 <button className="primary-button" type="submit" disabled={isSavingRoute}>{isSavingRoute ? 'Saving…' : editingRouteId ? 'Save changes' : 'Add route'}</button>
               </form>}
-              <div className="route-map" aria-label="Illustrative map of active global shipping routes">
-                <div className="map-grid" /><div className="map-land land-one" /><div className="map-land land-two" /><div className="map-land land-three" /><div className="map-arc arc-one" /><div className="map-arc arc-two" /><span className="map-point map-point-one" /><span className="map-point map-point-two" /><span className="map-point map-point-three" /><span className="map-label label-one">CHENNAI</span><span className="map-label label-two">ROTTERDAM</span><span className="map-label label-three">SINGAPORE</span><span className="map-coordinates">GLOBAL NETWORK · 03 ACTIVE LANES</span>
+              <div className="route-map-heading">
+                <strong>Route network</strong>
+                <span>
+                  {routeSearchQuery.trim()
+                    ? `All ${routePortCount} ports · Showing ${Math.min(filteredRoutes.length, 12)} of ${filteredRoutes.length} matches`
+                    : `All ${routePortCount} ports · Click a port or search to view up to 12 routes`}
+                </span>
               </div>
+              <Suspense fallback={<div className="route-map admin-osm-route-map map-loading">Loading map…</div>}>
+                <RouteMap
+                  routes={routeSearchQuery.trim() ? filteredRoutes.slice(0, 12) : []}
+                  markerRoutes={routes}
+                  interactivePorts
+                  className="admin-osm-route-map"
+                />
+              </Suspense>
               <div className="route-list">
                 {routeLanes.map((route) => <div className="route-item" key={route.route_id}><span className="route-symbol"><Icon name="ship" size={16} /></span><div className="route-info"><strong>{route.origin} <span>→</span> {route.destination}</strong><small>{route.distance_nm.toLocaleString()} nm <i /> {route.transit_days} days <i /> {route.carrier || 'Carrier not provided'}</small></div><span className="route-status"><i /> CSV data</span></div>)}
               </div>
@@ -3274,7 +4893,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
       {showAccountForm && <AccountDialog onClose={() => setShowAccountForm(false)} onSubmit={createCustomerAccount} />}
       {showProfileEditor && <ProfileEditor user={user} onClose={() => setShowProfileEditor(false)} onSave={onProfileUpdate} />}
       {selectedShipmentQuote && <ShipmentStatusDialog quote={selectedShipmentQuote} onClose={() => setSelectedShipmentQuote(null)} onUpdateStatus={updateShipmentStatus} />}
-      {selectedQuote && <QuotationDetailModal quote={selectedQuote} onClose={() => setSelectedQuote(null)} onUpdateStatus={updateQuoteStatus} />}
+      {selectedQuote && <QuotationDetailModal key={selectedQuote.rawId} quote={selectedQuote} onClose={() => setSelectedQuote(null)} onUpdateStatus={updateQuoteStatus} onUpdateCustomsStatus={updateQuoteCustomsStatus} />}
       {trackingQuote && <RouteTrackerModal quote={trackingQuote} onClose={() => setTrackingQuote(null)} />}
     </main>
   )
