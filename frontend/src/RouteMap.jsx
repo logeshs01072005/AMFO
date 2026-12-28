@@ -342,8 +342,8 @@ export default function RouteMap({
       worldCopyJump: true,
     })
     map.attributionControl.setPrefix(false)
-    const tiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    const tiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
       maxZoom: 19,
       updateWhenIdle: true,
       keepBuffer: 3,
@@ -391,7 +391,7 @@ export default function RouteMap({
         ref={containerRef}
         className="osm-route-map-canvas"
         role="img"
-        aria-label="OpenStreetMap showing indicative maritime-network corridors and port locations"
+        aria-label="Map showing indicative maritime-network corridors and port locations"
       />
       {unmappedLocations.length > 0 && (
         <div className="route-map-notice" role="status">
