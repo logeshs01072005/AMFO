@@ -342,12 +342,15 @@ export default function RouteMap({
       worldCopyJump: true,
     })
     map.attributionControl.setPrefix(false)
-    const tiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-      maxZoom: 19,
-      updateWhenIdle: true,
-      keepBuffer: 3,
-    }).addTo(map)
+    const tiles = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      {
+        attribution: 'Tiles &copy; Esri &mdash; Source: Esri, TomTom, Garmin, FAO, NOAA, USGS, &copy; OpenStreetMap contributors, and the GIS User Community',
+        maxZoom: 19,
+        updateWhenIdle: true,
+        keepBuffer: 3,
+      },
+    ).addTo(map)
     tiles.on('tileerror', () => setTileError(true))
     tiles.on('tileload', () => setTileError(false))
     mapRef.current = map
