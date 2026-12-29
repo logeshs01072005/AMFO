@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { NoRouteError, seaRoute, SnapFailedError } from 'searoute-ts'
-import { DEFAULT_MARNET } from 'searoute-ts/marnet-20km'
+import { DEFAULT_MARNET } from 'searoute-ts/marnet-50km'
 
 const PORT_COORDINATES = {
   alexandria: [31.1975, 29.8984],

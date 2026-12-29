@@ -13,6 +13,7 @@ const REQUIRED_SUPPORTING_DOCUMENT_TYPES = [
   'Commercial Invoice',
   'Packing List',
 ]
+const ROUTE_RESULT_PAGE_SIZE = 12
 const SUPPORTING_DOCUMENT_TYPES = [
   'Commercial Invoice',
   'Packing List',
@@ -2130,10 +2131,19 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
         aria-labelledby="quote-modal-title"
       >
         <div className="modal-heading">
-          <div><div className="form-kicker">NEW REQUEST</div><h2 id="quote-modal-title">{customers ? 'Create a quotation' : 'Request a quotation'}</h2></div>
+          <div>
+            <div className="form-kicker">{isReviewingSubmission && inline ? 'FINAL CHECK' : 'NEW REQUEST'}</div>
+            <h2 id="quote-modal-title">{isReviewingSubmission && inline ? 'Review shipment details' : customers ? 'Create a quotation' : 'Request a quotation'}</h2>
+            <p className="quote-modal-intro">
+              {isReviewingSubmission && inline
+                ? 'Check your shipment information and required documents before submitting.'
+                : 'Add your cargo details and upload the documents needed for a reliable quotation.'}
+            </p>
+          </div>
           <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
         </div>
-        <form onSubmit={handleSubmit}>
+        <form className={isReviewingSubmission ? 'is-reviewing-submission' : ''} onSubmit={handleSubmit}>
+          <div className="quotation-entry-fields">
           {customers && <>
             <label htmlFor="quote-customer">Quotation account</label>
             <select id="quote-customer" autoFocus value={form.customer_user_id} onChange={(event) => {
@@ -2172,7 +2182,7 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
           </select>
           <fieldset className="cargo-workflow-options">
             <legend>Cargo verification</legend>
-            <label>
+            <label className={`cargo-workflow-option${cargoMode === 'catalog' ? ' is-selected' : ''}`}>
               <input
                 type="radio"
                 name="cargo-workflow"
@@ -2183,9 +2193,12 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                   setFormError('')
                 }}
               />
-              Predefined cargo
+              <span>
+                <strong>Predefined cargo</strong>
+                <small>Choose from the listed cargo types and review its status.</small>
+              </span>
             </label>
-            <label>
+            <label className={`cargo-workflow-option${cargoMode === 'manual' ? ' is-selected' : ''}`}>
               <input
                 type="radio"
                 name="cargo-workflow"
@@ -2196,7 +2209,10 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                   setFormError('')
                 }}
               />
-              Manual cargo entry
+              <span>
+                <strong>Manual cargo entry</strong>
+                <small>Request administrator verification for cargo not listed.</small>
+              </span>
             </label>
           </fieldset>
           {isLoadingCargo
@@ -2230,7 +2246,15 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                   {selectedCatalogCargo.status === 'RESTRICTED' && <small>This cargo cannot be submitted for quotation.</small>}
                 </div>}
               </>
-              : <>
+              : <section className="manual-cargo-panel" aria-labelledby="manual-cargo-title">
+                <header className="manual-cargo-heading">
+                  <div>
+                    <span className="form-kicker">CARGO VERIFICATION</span>
+                    <h3 id="manual-cargo-title">Manual cargo entry</h3>
+                    <p>Submit cargo details for administrator review before requesting a quotation.</p>
+                  </div>
+                  <span className="manual-cargo-review-badge">Admin review</span>
+                </header>
                 <label htmlFor="manual-cargo-name">Custom cargo name</label>
                 <input
                   id="manual-cargo-name"
@@ -2248,7 +2272,7 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                   onChange={(event) => setManualCargoDetails(event.target.value)}
                   rows={3}
                 />
-                <button className="secondary-button" type="button" disabled={activeCargoRequest} onClick={submitManualCargoRequest}>
+                <button className="secondary-button manual-cargo-submit" type="button" disabled={activeCargoRequest} onClick={submitManualCargoRequest}>
                   {activeCargoRequest
                     ? 'Sending…'
                     : editingManualRequestId
@@ -2256,72 +2280,89 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                       : 'Request cargo verification'}
                 </button>
                 <p className="cargo-workflow-note">Manual cargo stays UNKNOWN until an administrator reviews it. A matching name in the catalog will not be used to guess its status.</p>
-                <label htmlFor="shared-manual-cargo">Shared manual cargo catalog</label>
-                <select
-                  id="shared-manual-cargo"
-                  value={form.cargo_type}
-                  onChange={(event) => {
-                    const selected = manualCargoCatalog.find(
-                      (cargo) => cargo.cargo_name === event.target.value,
-                    )
-                    setForm((current) => ({
-                      ...current,
-                      cargo_type: selected?.cargo_name || '',
-                      cargo_source: 'manual',
-                      cargo_verification_id: selected?.verification_id
-                        ? String(selected.verification_id)
-                        : '',
-                    }))
-                    setFormError('')
-                  }}
-                >
-                  <option value="">Select shared manual cargo</option>
-                  {manualCargoCatalog.map((cargo) => (
-                    <option
-                      key={cargo.id}
-                      value={cargo.cargo_name}
+                {manualCargoCatalog.length > 0 && <>
+                  <div className="manual-cargo-catalog">
+                    <div className="manual-cargo-subheading">
+                      <strong>Shared manual cargo</strong>
+                      <small>Select a cargo already submitted for review.</small>
+                    </div>
+                    <label htmlFor="shared-manual-cargo">Cargo from shared catalog</label>
+                    <select
+                      id="shared-manual-cargo"
+                      value={form.cargo_type}
+                      onChange={(event) => {
+                        const selected = manualCargoCatalog.find(
+                          (cargo) => cargo.cargo_name === event.target.value,
+                        )
+                        setForm((current) => ({
+                          ...current,
+                          cargo_type: selected?.cargo_name || '',
+                          cargo_source: 'manual',
+                          cargo_verification_id: selected?.verification_id
+                            ? String(selected.verification_id)
+                            : '',
+                        }))
+                        setFormError('')
+                      }}
                     >
-                      {cargo.cargo_name} · {cargo.workflow_status.replaceAll('_', ' ')} · {cargo.classification_status}
-                    </option>
-                  ))}
-                </select>
-                <label className="cargo-request-search">
-                  <span>Search cargo verification requests</span>
-                  <input
-                    type="search"
-                    placeholder="Search cargo name or review status"
-                    value={cargoRequestQuery}
-                    onChange={(event) => setCargoRequestQuery(event.target.value)}
-                  />
-                </label>
-                <div className="cargo-verification-list">
-                  {filteredCargoRequests.map((request) => {
-                    const needsCustomerAction = request.workflow_status === 'MORE_INFORMATION_REQUIRED'
-                    const awaitingAdminReview = request.workflow_status === 'AWAITING_ADMIN_REVIEW'
-                    return <article
-                      className={`cargo-verification-item${needsCustomerAction || awaitingAdminReview ? ' cargo-verification-needs-attention' : ''}`}
-                      key={request.id}
-                    >
-                      <div>
-                        <strong>{request.cargo_name}</strong>
-                        <span>{request.workflow_status.replaceAll('_', ' ')} · {request.classification_status}</span>
-                      </div>
-                      {needsCustomerAction
-                        ? <small className="workflow-attention-label">Your action needed</small>
-                        : awaitingAdminReview
-                          ? <small className="workflow-attention-label">Awaiting admin review</small>
-                          : null}
-                      {request.reason && <p>{request.reason}</p>}
-                      {request.admin_comment && <p className="customer-admin-message">Administrator: {request.admin_comment}</p>}
-                      {request.workflow_status === 'MORE_INFORMATION_REQUIRED' && (
-                        <button className="text-button" type="button" onClick={() => editManualCargoRequest(request)}>Update and resubmit details</button>
-                      )}
-                      {request.workflow_status === 'APPROVED' && request.classification_status === 'ALLOWED' && (
-                        <button className="text-button" type="button" onClick={() => selectApprovedManualCargo(request)}>Use approved cargo for this quotation</button>
-                      )}
-                    </article>
-                  })}
-                  {!filteredCargoRequests.length && <p>{cargoRequests.length ? 'No cargo requests match this search.' : 'No manual cargo requests yet.'}</p>}
+                      <option value="">Select shared manual cargo</option>
+                      {manualCargoCatalog.map((cargo) => (
+                        <option
+                          key={cargo.id}
+                          value={cargo.cargo_name}
+                        >
+                          {cargo.cargo_name} · {cargo.workflow_status.replaceAll('_', ' ')} · {cargo.classification_status}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>}
+                <div className="manual-cargo-history">
+                  {cargoRequests.length > 0
+                    ? <>
+                    <label className="cargo-request-search">
+                      <span>Your cargo verification requests</span>
+                      <input
+                        type="search"
+                        placeholder="Search cargo name or review status"
+                        value={cargoRequestQuery}
+                        onChange={(event) => setCargoRequestQuery(event.target.value)}
+                      />
+                    </label>
+                    <div className="cargo-verification-list">
+                      {filteredCargoRequests.map((request) => {
+                        const needsCustomerAction = request.workflow_status === 'MORE_INFORMATION_REQUIRED'
+                        const awaitingAdminReview = request.workflow_status === 'AWAITING_ADMIN_REVIEW'
+                        return <article
+                          className={`cargo-verification-item${needsCustomerAction || awaitingAdminReview ? ' cargo-verification-needs-attention' : ''}`}
+                          key={request.id}
+                        >
+                          <div>
+                            <strong>{request.cargo_name}</strong>
+                            <span>{request.workflow_status.replaceAll('_', ' ')} · {request.classification_status}</span>
+                          </div>
+                          {needsCustomerAction
+                            ? <small className="workflow-attention-label">Your action needed</small>
+                            : awaitingAdminReview
+                              ? <small className="workflow-attention-label">Awaiting admin review</small>
+                              : null}
+                          {request.reason && <p>{request.reason}</p>}
+                          {request.admin_comment && <p className="customer-admin-message">Administrator: {request.admin_comment}</p>}
+                          {request.workflow_status === 'MORE_INFORMATION_REQUIRED' && (
+                            <button className="text-button" type="button" onClick={() => editManualCargoRequest(request)}>Update and resubmit details</button>
+                          )}
+                          {request.workflow_status === 'APPROVED' && request.classification_status === 'ALLOWED' && (
+                            <button className="text-button" type="button" onClick={() => selectApprovedManualCargo(request)}>Use approved cargo for this quotation</button>
+                          )}
+                        </article>
+                      })}
+                      {!filteredCargoRequests.length && <p>No cargo requests match this search.</p>}
+                    </div>
+                  </>
+                    : <div className="cargo-request-empty">
+                      <strong>No verification requests yet</strong>
+                      <p>Requests you submit here will appear in this section for status updates.</p>
+                    </div>}
                 </div>
                 {selectedManualCargo && <div className={`cargo-classification cargo-classification-${selectedManualCargo.classification_status.toLowerCase()}`} role="status">
                   <strong>{selectedManualCargo.classification_status} · {selectedManualCargo.workflow_status.replaceAll('_', ' ')}</strong>
@@ -2329,7 +2370,7 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                   {selectedManualCargo.reason && <p>{selectedManualCargo.reason}</p>}
                   {selectedManualCargo.classification_status === 'RESTRICTED' && <small>This cargo cannot be submitted for quotation.</small>}
                 </div>}
-              </>}
+              </section>}
           {cargoError && <p className="form-message" role="alert">{cargoError}</p>}
           {cargoNotice && <p className="account-notice" role="status">{cargoNotice}</p>}
           <label htmlFor="quote-hs-code">HS code (optional)</label>
@@ -2358,7 +2399,9 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                 <label className="quotation-supporting-document" key={documentType}>
                   <span>
                     <strong>{documentType} · {REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType) ? 'Required' : 'Optional'}</strong>
-                    <small>{supportingFiles[documentType] ? 'Selected' : 'Pending Upload'}</small>
+                    <small className={`quotation-document-status${supportingFiles[documentType] ? ' is-selected' : ''}`}>
+                      {supportingFiles[documentType] ? 'Selected' : 'Pending upload'}
+                    </small>
                   </span>
                   <input
                     type="file"
@@ -2378,6 +2421,7 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline
                 </label>
               ))}
           </section>
+          </div>
           {inline && isReviewingSubmission && <section className="shipment-submit-review" aria-label="Review shipment before submission">
             <div className="shipment-submit-review-heading">
               <span className="form-kicker">FINAL CHECK</span>
@@ -3419,6 +3463,8 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const [selectedRouteId, setSelectedRouteId] = useState('')
   const [originFilter, setOriginFilter] = useState('')
   const [destinationFilter, setDestinationFilter] = useState('')
+  const [routeSort, setRouteSort] = useState('recommended')
+  const [routeResultPage, setRouteResultPage] = useState(0)
   const [hasSearchedRoutes, setHasSearchedRoutes] = useState(false)
   const [activeRouteId, setActiveRouteId] = useState('')
   const [quoteQuery, setQuoteQuery] = useState('')
@@ -3518,21 +3564,34 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
     [routes, normalizedOriginFilter],
   )
   const matchingRoutes = useMemo(
-    () => normalizedOriginFilter && normalizedDestinationFilter
-      ? routes.filter((route) =>
+    () => {
+      if (!normalizedOriginFilter || !normalizedDestinationFilter) return []
+
+      const sortValue = (route) => {
+        if (routeSort === 'price') {
+          return Number.isFinite(route.selling_price_per_container_usd)
+            ? route.selling_price_per_container_usd
+            : Number.POSITIVE_INFINITY
+        }
+        if (routeSort === 'transit') {
+          return Number.isFinite(route.transit_days)
+            ? route.transit_days
+            : Number.POSITIVE_INFINITY
+        }
+        return Number.isFinite(route.recommendation_rank)
+          ? route.recommendation_rank
+          : Number.POSITIVE_INFINITY
+      }
+
+      return routes.filter((route) =>
         route.origin.toLowerCase().includes(normalizedOriginFilter) &&
         route.destination.toLowerCase().includes(normalizedDestinationFilter)
-      ).sort((left, right) => {
-        const leftRank = Number.isFinite(left.recommendation_rank)
-          ? left.recommendation_rank
-          : Number.MAX_SAFE_INTEGER
-        const rightRank = Number.isFinite(right.recommendation_rank)
-          ? right.recommendation_rank
-          : Number.MAX_SAFE_INTEGER
-        return leftRank - rightRank
-      })
-      : [],
-    [routes, normalizedOriginFilter, normalizedDestinationFilter],
+      ).sort((left, right) => (
+        sortValue(left) - sortValue(right)
+        || left.route_id.localeCompare(right.route_id)
+      ))
+    },
+    [routes, normalizedOriginFilter, normalizedDestinationFilter, routeSort],
   )
   const matchingRouteGroups = useMemo(() => {
     const groups = new Map()
@@ -3555,6 +3614,20 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
     })
     return [...groups.values()]
   }, [matchingRoutes])
+  const routeResultPageCount = Math.ceil(
+    matchingRouteGroups.length / ROUTE_RESULT_PAGE_SIZE,
+  )
+  const visibleRouteGroups = useMemo(
+    () => matchingRouteGroups.slice(
+      routeResultPage * ROUTE_RESULT_PAGE_SIZE,
+      (routeResultPage + 1) * ROUTE_RESULT_PAGE_SIZE,
+    ),
+    [matchingRouteGroups, routeResultPage],
+  )
+  const visibleMatchingRoutes = useMemo(
+    () => visibleRouteGroups.flatMap((group) => group.routes),
+    [visibleRouteGroups],
+  )
   const activeRoute = hasSearchedRoutes
     ? matchingRoutes.find((route) => route.route_id === activeRouteId)
     : null
@@ -3595,6 +3668,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
     setSelectedRouteId('')
     setOriginFilter('')
     setDestinationFilter('')
+    setRouteResultPage(0)
     setActiveRouteId('')
     setQuoteQuery('')
     setQuoteStatusFilter('All statuses')
@@ -3785,9 +3859,11 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                 <span className="quotation-success-icon"><Icon name="check" size={30} /></span>
                 <div className="form-kicker">QUOTATION SUBMITTED</div>
                 <h1 id="quotation-success-title">Thank you, {displayName.trim().split(/\s+/)[0]}!</h1>
-                <p className="quotation-success-message">
-                  Quotation <strong>{confirmationQuote.id}</strong> was created successfully.
-                </p>
+                <p className="quotation-success-message">Your quotation request was created successfully.</p>
+                <div className="quotation-success-reference">
+                  <span>Quotation reference</span>
+                  <strong>{confirmationQuote.id}</strong>
+                </div>
                 <p className="quotation-success-detail">
                   Your shipment details are saved. You can review its status and documents in Live Tracking.
                 </p>
@@ -3908,6 +3984,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                 onChange={(event) => {
                   setOriginFilter(event.target.value)
                   setDestinationFilter('')
+                  setRouteResultPage(0)
                   setActiveRouteId('')
                   setShowQuoteForm(false)
                   setHasSearchedRoutes(false)
@@ -3925,6 +4002,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                 value={destinationFilter}
                 onChange={(event) => {
                   setDestinationFilter(event.target.value)
+                  setRouteResultPage(0)
                   setActiveRouteId('')
                   setShowQuoteForm(false)
                   setHasSearchedRoutes(false)
@@ -3941,6 +4019,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               disabled={!normalizedOriginFilter || !normalizedDestinationFilter || !routes.length}
               onClick={() => {
                 setHasSearchedRoutes(true)
+                setRouteResultPage(0)
                 setActiveRouteId('')
                 setShowQuoteForm(false)
               }}
@@ -3949,13 +4028,43 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
             </button>
           </div>
 
+          {hasSearchedRoutes && matchingRoutes.length > 1 && (
+            <div className="customer-route-result-controls">
+              <span>
+                {matchingRouteGroups.length > ROUTE_RESULT_PAGE_SIZE
+                  ? `Showing lanes ${routeResultPage * ROUTE_RESULT_PAGE_SIZE + 1}–${Math.min(
+                    (routeResultPage + 1) * ROUTE_RESULT_PAGE_SIZE,
+                    matchingRouteGroups.length,
+                  )} of ${matchingRouteGroups.length}`
+                  : `${matchingRoutes.length} route option${matchingRoutes.length === 1 ? '' : 's'} across ${matchingRouteGroups.length} lane${matchingRouteGroups.length === 1 ? '' : 's'}`}
+              </span>
+              <label className="customer-route-sort">
+                <span>Sort by</span>
+                <select
+                  aria-label="Sort routes by"
+                  value={routeSort}
+                  onChange={(event) => {
+                    setRouteSort(event.target.value)
+                    setRouteResultPage(0)
+                    setActiveRouteId('')
+                    setShowQuoteForm(false)
+                  }}
+                >
+                  <option value="recommended">Recommended</option>
+                  <option value="price">Lowest price</option>
+                  <option value="transit">Shortest transit</option>
+                </select>
+              </label>
+            </div>
+          )}
+
           <div className="customer-route-results" aria-label="Matching routes grouped by shipping lane">
             {!routes.length
               ? <p className="customer-empty">Loading route catalog…</p>
               : !hasSearchedRoutes
                 ? <p className="customer-empty">Enter an origin and destination, then select Analyze routes.</p>
               : matchingRouteGroups.length
-                ? matchingRouteGroups.map((group) => (
+                ? visibleRouteGroups.map((group) => (
                   <section className="customer-route-group" key={group.key} aria-label={`${group.origin} to ${group.destination} route options`}>
                     <div className="customer-route-group-heading">
                       <strong>{group.origin} <i>→</i> {group.destination}</strong>
@@ -4000,10 +4109,38 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                 : <p className="customer-empty">Route unavailable from “{originFilter.trim()}” to “{destinationFilter.trim()}”.</p>}
           </div>
 
-          {hasSearchedRoutes && matchingRoutes.length > 0 && (
+          {hasSearchedRoutes && routeResultPageCount > 1 && (
+            <nav className="customer-route-pagination" aria-label="Route result pages">
+              <button
+                type="button"
+                disabled={routeResultPage === 0}
+                onClick={() => {
+                  setRouteResultPage((page) => page - 1)
+                  setActiveRouteId('')
+                  setShowQuoteForm(false)
+                }}
+              >
+                Previous
+              </button>
+              <span>Page {routeResultPage + 1} of {routeResultPageCount}</span>
+              <button
+                type="button"
+                disabled={routeResultPage + 1 >= routeResultPageCount}
+                onClick={() => {
+                  setRouteResultPage((page) => page + 1)
+                  setActiveRouteId('')
+                  setShowQuoteForm(false)
+                }}
+              >
+                Next
+              </button>
+            </nav>
+          )}
+
+          {hasSearchedRoutes && visibleMatchingRoutes.length > 0 && (
             <Suspense fallback={<div className="route-map customer-osm-route-map map-loading">Loading map…</div>}>
               <RouteMap
-                routes={matchingRoutes}
+                routes={visibleMatchingRoutes}
                 selectedRouteId={activeRouteId}
                 className="customer-osm-route-map"
               />
@@ -4019,7 +4156,13 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               </span>
             </div>
             <h3>{activeRoute.origin} <span>→</span> {activeRoute.destination}</h3>
-            <p className="customer-route-ports">{activeRoute.origin_port} <Icon name="arrow" size={13} /> {activeRoute.destination_port}</p>
+            {(activeRoute.origin_port || activeRoute.destination_port) && (
+              <p className="customer-route-ports">
+                {activeRoute.origin_port || activeRoute.origin}
+                <Icon name="arrow" size={13} />
+                {activeRoute.destination_port || activeRoute.destination}
+              </p>
+            )}
             <div className="customer-route-facts">
               <span><strong>{activeRoute.transit_days} days</strong><small>Estimated transit</small></span>
               <span><strong>{activeRoute.distance_nm.toLocaleString()} nm</strong><small>Distance</small></span>
