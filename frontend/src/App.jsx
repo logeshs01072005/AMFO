@@ -33,6 +33,46 @@ const SHIPMENT_STATUSES = [
   'Arrived at destination port',
   'Delivered',
 ]
+const QUOTATION_STATUS_LABELS = {
+  PENDING_APPROVAL: 'Pending',
+  DRAFT: 'Draft',
+  SUBMITTED: 'Submitted',
+  UNDER_REVIEW: 'Under Review',
+  CHANGES_REQUESTED: 'Changes Requested',
+  REVISION_REQUIRED: 'In Review',
+  RESUBMITTED: 'Resubmitted',
+  APPROVED: 'Approved',
+  CANCELLED: 'Rejected',
+  REJECTED: 'Rejected',
+}
+const QUOTATION_STATUS_ORDER = [
+  'Pending',
+  'Submitted',
+  'Changes Requested',
+  'Resubmitted',
+  'Approved',
+  'Rejected',
+]
+const HIDDEN_DASHBOARD_STATUSES = new Set([
+  'Draft',
+  'Under Review',
+  'In Review',
+])
+const QUOTATION_STATUS_COLORS = {
+  Pending: '#dfa337',
+  Submitted: '#547f95',
+  'Changes Requested': '#c47a38',
+  Resubmitted: '#338da0',
+  Approved: '#19836f',
+  Rejected: '#c45d53',
+}
+const PENDING_REVIEW_STATUSES = new Set([
+  'Pending',
+  'Submitted',
+  'Under Review',
+  'In Review',
+  'Resubmitted',
+])
 
 function getTimeBasedWelcome(date) {
   const hour = date.getHours()
@@ -125,6 +165,18 @@ async function uploadSupportingDocuments(quoteId, supportingFiles = {}) {
   }
 }
 
+function openSupportingFile(file) {
+  const previewUrl = URL.createObjectURL(file)
+  const link = document.createElement('a')
+  link.href = previewUrl
+  link.target = '_blank'
+  link.rel = 'noopener noreferrer'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(previewUrl), 60_000)
+}
+
 async function requestCaptchaChallenge() {
   return apiRequest('/api/auth/captcha')
 }
@@ -192,17 +244,6 @@ function quoteFromApi(quote) {
     : formatUsd(totalQuotation)
 
   const canonicalStatus = quote.canonical_status || quote.status
-  const statusLabels = {
-    PENDING_APPROVAL: 'Submitted',
-    DRAFT: 'Draft',
-    SUBMITTED: 'Submitted',
-    UNDER_REVIEW: 'Under Review',
-    CHANGES_REQUESTED: 'Changes Requested',
-    REVISION_REQUIRED: 'In Review',
-    RESUBMITTED: 'Resubmitted',
-    APPROVED: 'Approved',
-    CANCELLED: 'Rejected',
-  }
   return {
     rawId: quote.id,
     id: quote.quote_number,
@@ -215,6 +256,11 @@ function quoteFromApi(quote) {
     originPort: quote.origin_port,
     destinationPort: quote.destination_port,
     cargo: quote.cargo_type,
+    cargoSource: quote.cargo_source || 'catalog',
+    cargoVerificationId: quote.cargo_verification_id || null,
+    cargoRestrictionType: quote.cargo_restriction_type || '',
+    cargoClassificationStatus: quote.cargo_classification_status || 'UNKNOWN',
+    cargoReason: quote.cargo_reason || '',
     hsCode: quote.hs_code || '',
     customsStatus: CUSTOMS_STATUS_LABELS[quote.customs_status] || 'Pending Verification',
     customsStatusCode: quote.customs_status || 'PENDING_VERIFICATION',
@@ -256,9 +302,9 @@ function quoteFromApi(quote) {
     etaDayOfWeek: etaDayOfWeek,
     etaFull: etaDate ? `${etaDayOfWeek}, ${etaDateFormatted}` : 'Estimated in transit',
     amount,
-    status: statusLabels[canonicalStatus] || quote.status,
+    status: QUOTATION_STATUS_LABELS[canonicalStatus] || quote.status,
     canonicalStatus,
-    statusLabel: statusLabels[canonicalStatus] || quote.status,
+    statusLabel: QUOTATION_STATUS_LABELS[canonicalStatus] || quote.status,
     version: quote.version || 1,
     changeReason: quote.change_reason || '',
     alternativeOptions: quote.alternative_options || [],
@@ -461,13 +507,13 @@ function getRouteRecommendationLabel(route) {
   return Number(route.recommendation_rank) === 1 ? 'Recommended' : 'Alternative'
 }
 
-function WeatherBreakdown({ quote }) {
+function WeatherBreakdown({ quote, open = false }) {
   const weather = quote?.weather
   if (!weather) return null
 
   if (weather.status !== 'success') {
     return (
-      <details className="pricing-breakdown">
+      <details className="pricing-breakdown" open={open}>
         <summary>Weather assessment unavailable</summary>
         <p>{weather.message || 'Weather data is unavailable for this route.'}</p>
       </details>
@@ -617,27 +663,44 @@ function CustomsDocumentPreview({ documentRecord, onClose }) {
   )
 }
 
-function CustomerCustomsDocuments({ quote }) {
+function CustomerCustomsDocuments({ quote, openByDefault = false }) {
   const [documents, setDocuments] = useState([])
+  const [assessment, setAssessment] = useState(null)
   const [previewDocument, setPreviewDocument] = useState(null)
   const [error, setError] = useState('')
+  const [assessmentError, setAssessmentError] = useState('')
+  const [documentQuery, setDocumentQuery] = useState('')
   const [uploadError, setUploadError] = useState('')
   const [uploadingType, setUploadingType] = useState('')
+  const [pendingReplacementFiles, setPendingReplacementFiles] = useState({})
+  const [isSubmittingReplacements, setIsSubmittingReplacements] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
+  const [refreshKey, setRefreshKey] = useState(0)
 
   useEffect(() => {
     let active = true
-    apiRequest(`/api/quotations/${quote.rawId}/customs-documents`)
-      .then((result) => {
+    Promise.allSettled([
+      apiRequest(`/api/quotations/${quote.rawId}/customs-documents`),
+      apiRequest(`/api/quotations/${quote.rawId}/customs-assessment`),
+    ]).then(([documentsResult, assessmentResult]) => {
       if (!active) return
-      setDocuments(result.documents)
-    }).catch((requestError) => {
-      if (active) setError(requestError.message)
+      if (documentsResult.status === 'fulfilled') {
+        setDocuments(documentsResult.value.documents)
+        setError('')
+      } else {
+        setError(documentsResult.reason.message)
+      }
+      if (assessmentResult.status === 'fulfilled') {
+        setAssessment(assessmentResult.value.assessment)
+        setAssessmentError('')
+      } else {
+        setAssessmentError(assessmentResult.reason.message)
+      }
     }).finally(() => {
       if (active) setIsLoading(false)
     })
     return () => { active = false }
-  }, [quote.rawId])
+  }, [quote.rawId, quote.customsStatusCode, quote.customsStatusComment, refreshKey])
 
   if (isLoading) {
     return <section className="customer-customs-documents">Loading supporting documents…</section>
@@ -658,28 +721,123 @@ function CustomerCustomsDocuments({ quote }) {
       ? latestDocument.status === 'REJECTED'
       : REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType)
   })
+  const normalizedDocumentQuery = documentQuery.trim().toLowerCase()
+  const filteredAssessmentDocuments = (assessment?.documents || []).filter((item) => (
+    `${item.document_type} ${item.status} ${item.original_filename || ''} ${item.admin_comment || ''}`
+      .toLowerCase()
+      .includes(normalizedDocumentQuery)
+  ))
+  const filteredDocuments = documents.filter((item) => (
+    `${item.document_type} ${item.status} ${item.original_filename} ${item.admin_comment || ''}`
+      .toLowerCase()
+      .includes(normalizedDocumentQuery)
+  ))
+  const filteredDocumentTypesToUpload = documentTypesToUpload.filter((documentType) => (
+    documentType.toLowerCase().includes(normalizedDocumentQuery)
+  ))
 
-  async function replaceDocument(documentType, file) {
+  function stageReplacementDocument(documentType, file) {
     if (!file) return
     setUploadError('')
-    setUploadingType(documentType)
+    setPendingReplacementFiles((current) => ({
+      ...current,
+      [documentType]: file,
+    }))
+  }
+
+  async function submitReplacementDocuments() {
+    const replacements = Object.entries(pendingReplacementFiles)
+    if (!replacements.length) return
+    setIsSubmittingReplacements(true)
+    setUploadError('')
     try {
-      const uploaded = await uploadSupportingDocument(quote.rawId, documentType, file)
-      setDocuments((current) => [uploaded, ...current])
+      for (const [documentType, file] of replacements) {
+        setUploadingType(documentType)
+        const uploaded = await uploadSupportingDocument(quote.rawId, documentType, file)
+        setDocuments((current) => [uploaded, ...current])
+        setPendingReplacementFiles((current) => {
+          const next = { ...current }
+          delete next[documentType]
+          return next
+        })
+      }
+      setIsLoading(true)
+      setRefreshKey((current) => current + 1)
     } catch (uploadFailure) {
       setUploadError(uploadFailure.message)
     } finally {
       setUploadingType('')
+      setIsSubmittingReplacements(false)
     }
   }
 
   return (
     <>
-    <details className="pricing-breakdown customer-customs-documents">
-      <summary>Supporting documents ({documents.length})</summary>
-      {documents.length ? (
+    <details className="pricing-breakdown customer-customs-documents" open={openByDefault}>
+      <summary>View customs report &amp; documents ({documents.length})</summary>
+      {assessment && <section className="customs-customer-report" aria-label="Customs report">
+        <div className="customs-customer-report-heading">
+          <strong>Customs report · {assessment.route_id}</strong>
+          <button
+            type="button"
+            className="download-pdf-button"
+            onClick={() => downloadQuotationPdf(quote)}
+          >
+            <Icon name="download" size={13} /> Download PDF
+          </button>
+        </div>
+        <dl className="pricing-breakdown-list">
+          <div><dt>Route ID</dt><dd>{assessment.route_id}</dd></div>
+          <div><dt>Cargo type</dt><dd>{assessment.cargo_type}</dd></div>
+          <div><dt>HS code submitted</dt><dd>{assessment.hs_code ? 'Yes' : 'No'}</dd></div>
+          <div><dt>Customs status</dt><dd>{CUSTOMS_STATUS_LABELS[assessment.admin_customs_status] || assessment.admin_customs_status}</dd></div>
+          <div><dt>Restricted cargo</dt><dd>{assessment.cargo_classification_status === 'RESTRICTED' ? 'Yes' : 'No'}</dd></div>
+          <div><dt>Restriction type</dt><dd>{assessment.cargo_restriction_type || 'None'}</dd></div>
+        </dl>
+        <label className="customs-document-search">
+          <span>Search supporting documents</span>
+          <input
+            type="search"
+            placeholder="Search document name, filename, or status"
+            value={documentQuery}
+            onChange={(event) => setDocumentQuery(event.target.value)}
+          />
+        </label>
+        <ul className="customs-upload-list" aria-label="Customs document assessment">
+          {filteredAssessmentDocuments.map((item) => (
+            <li
+              key={item.document_type}
+              className={item.status === 'PENDING'
+                || item.status === 'REJECTED'
+                || (item.required && item.status !== 'APPROVED')
+                ? 'customs-upload-needs-attention'
+                : ''}
+              title={item.status === 'PENDING'
+                || item.status === 'REJECTED'
+                || (item.required && item.status !== 'APPROVED')
+                ? 'Needs attention'
+                : undefined}
+            >
+              <span>
+                <strong>{item.document_type}{item.required ? ' · Required' : ' · Optional'}</strong>
+                <small>{item.status === 'NOT_UPLOADED' ? 'No' : 'Yes'}</small>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {!filteredAssessmentDocuments.length && <p>No supporting documents match this search.</p>}
+        {assessmentError && <p className="quote-error" role="alert">{assessmentError}</p>}
+      </section>}
+      {!assessment && assessmentError && <p className="quote-error" role="alert">{assessmentError}</p>}
+      <button type="button" className="view-all customs-report-refresh" onClick={() => {
+        setIsLoading(true)
+        setRefreshKey((current) => current + 1)
+      }}>
+        Refresh customs report
+      </button>
+      {filteredDocuments.length ? (
         <ul className="customs-upload-list">
-          {documents.map((item) => (
+          {filteredDocuments.map((item) => (
             <li key={item.id}>
               <span><strong>{item.document_type}</strong><small>{item.original_filename} · {new Date(`${item.uploaded_at.replace(' ', 'T')}Z`).toLocaleString()}</small>
                 {item.admin_comment && <small>{item.status === 'REJECTED' ? 'Rejected: ' : 'Admin note: '}{item.admin_comment}</small>}
@@ -689,12 +847,12 @@ function CustomerCustomsDocuments({ quote }) {
             </li>
           ))}
         </ul>
-      ) : <p>No supporting documents were uploaded with this quotation.</p>}
-      {documentTypesToUpload.length > 0 && (
+      ) : <p>{documents.length ? 'No uploaded documents match this search.' : 'No supporting documents were uploaded with this quotation.'}</p>}
+      {filteredDocumentTypesToUpload.length > 0 && (
         <section className="customs-customer-replacements" aria-label="Upload or replace supporting documents">
           <strong>Documents needing your attention</strong>
-          <p>Each upload is kept with this quotation. Rejected documents include the administrator’s reason above.</p>
-          {documentTypesToUpload.map((documentType) => (
+          <p>Select replacement files, review them, then submit. Selecting a file does not upload it yet.</p>
+          {filteredDocumentTypesToUpload.map((documentType) => (
             <label key={documentType}>
               <span>{latestDocumentByType.has(documentType) ? 'Replace' : 'Upload'} {documentType}
                 {REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType) && ' · Required'}
@@ -702,15 +860,36 @@ function CustomerCustomsDocuments({ quote }) {
               <input
                 type="file"
                 accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
-                disabled={Boolean(uploadingType)}
+                disabled={isSubmittingReplacements}
                 onChange={(event) => {
                   const file = event.target.files?.[0]
                   event.target.value = ''
-                  replaceDocument(documentType, file)
+                  stageReplacementDocument(documentType, file)
                 }}
               />
             </label>
           ))}
+          {Object.entries(pendingReplacementFiles).length > 0 && <details className="pricing-breakdown">
+            <summary>Review replacement files ({Object.keys(pendingReplacementFiles).length})</summary>
+            <ul className="customs-upload-list">
+              {Object.entries(pendingReplacementFiles).map(([documentType, file]) => (
+                <li key={documentType}>
+                  <span><strong>{documentType}</strong><small>{file.name} · Ready to submit</small></span>
+                  <button type="button" className="view-all" onClick={() => openSupportingFile(file)}>View</button>
+                </li>
+              ))}
+            </ul>
+          </details>}
+          <button
+            type="button"
+            className="primary-button"
+            disabled={isSubmittingReplacements || !Object.keys(pendingReplacementFiles).length}
+            onClick={submitReplacementDocuments}
+          >
+            {isSubmittingReplacements
+              ? `Submitting ${uploadingType || 'replacement'}…`
+              : 'Submit replacement documents'}
+          </button>
           {uploadingType && <p role="status">Uploading {uploadingType}…</p>}
           {uploadError && <p className="quote-error" role="alert">{uploadError}</p>}
         </section>
@@ -810,6 +989,8 @@ function AdminCustomsDocuments() {
   const [documents, setDocuments] = useState([])
   const [previewDocument, setPreviewDocument] = useState(null)
   const [comments, setComments] = useState({})
+  const [documentSearch, setDocumentSearch] = useState('')
+  const [documentStatusFilter, setDocumentStatusFilter] = useState('ALL')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [isLoading, setIsLoading] = useState(true)
@@ -830,8 +1011,19 @@ function AdminCustomsDocuments() {
     return () => { active = false }
   }, [])
 
+  const filteredDocuments = documents.filter((item) => {
+    const matchesText = `${item.document_type} ${item.original_filename} ${item.customer_name} ${item.customer_email} ${item.route_id} Q-${item.quotation_id} ${item.status} ${item.admin_comment || ''}`
+      .toLowerCase()
+      .includes(documentSearch.trim().toLowerCase())
+    const matchesStatus = documentStatusFilter === 'ALL'
+      || (documentStatusFilter === 'NEEDS_ATTENTION'
+        ? ['PENDING', 'REJECTED'].includes(item.status)
+        : item.status === documentStatusFilter)
+    return matchesText && matchesStatus
+  })
+
   const documentsByQuotation = new Map()
-  for (const item of documents) {
+  for (const item of filteredDocuments) {
     const key = `${item.quotation_id}:${item.user_id}`
     if (!documentsByQuotation.has(key)) {
       documentsByQuotation.set(key, {
@@ -880,9 +1072,30 @@ function AdminCustomsDocuments() {
       </div>
       {error && <p className="quote-error" role="alert">{error}</p>}
       {notice && <p className="account-notice" role="status">{notice}</p>}
+      <div className="workflow-search-filters">
+        <label>
+          Search supporting documents
+          <input
+            type="search"
+            placeholder="Document, filename, customer, route, or quote ID"
+            value={documentSearch}
+            onChange={(event) => setDocumentSearch(event.target.value)}
+          />
+        </label>
+        <label>
+          Filter documents
+          <select value={documentStatusFilter} onChange={(event) => setDocumentStatusFilter(event.target.value)}>
+            <option value="ALL">All documents</option>
+            <option value="NEEDS_ATTENTION">Needs attention</option>
+            <option value="PENDING">Pending review</option>
+            <option value="APPROVED">Approved</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
+        </label>
+      </div>
       {isLoading
         ? <p className="customs-admin-empty">Loading submitted documents…</p>
-        : documents.length
+        : filteredDocuments.length
           ? <div className="customs-admin-quotation-groups">{[...documentsByQuotation.values()].map((group) => (
             <section className="customs-admin-quotation-group" key={`${group.quotationId}:${group.userId}`}>
               <header>
@@ -922,7 +1135,7 @@ function AdminCustomsDocuments() {
               ))}</div>
             </section>
           ))}</div>
-          : <p className="customs-admin-empty">No supporting documents have been uploaded for review.</p>}
+          : <p className="customs-admin-empty">{documents.length ? 'No documents match the current search and filter.' : 'No supporting documents have been uploaded for review.'}</p>}
     </article>
     {previewDocument && <CustomsDocumentPreview documentRecord={previewDocument} onClose={() => setPreviewDocument(null)} />}
     </>
@@ -1488,21 +1701,296 @@ function Login({ onLogin, initialError, successMessage }) {
   )
 }
 
-function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClose, onSubmit }) {
+function AdminCargoVerifications() {
+  const [requests, setRequests] = useState([])
+  const [reviewForms, setReviewForms] = useState({})
+  const [cargoSearch, setCargoSearch] = useState('')
+  const [cargoStatusFilter, setCargoStatusFilter] = useState('ALL')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+  const [activeRequestId, setActiveRequestId] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    apiRequest('/api/admin/cargo-verifications')
+      .then((result) => {
+        if (active) setRequests(result.verification_requests)
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message)
+      })
+      .finally(() => {
+        if (active) setIsLoading(false)
+      })
+    return () => { active = false }
+  }, [])
+
+  const filteredRequests = requests.filter((request) => {
+    const matchesText = `${request.cargo_name} ${request.customer_name || ''} ${request.customer_email || ''} ${request.workflow_status} ${request.classification_status} ${request.details || ''} ${request.reason || ''} ${request.admin_comment || ''}`
+      .toLowerCase()
+      .includes(cargoSearch.trim().toLowerCase())
+    const needsAttention = ['AWAITING_ADMIN_REVIEW', 'MORE_INFORMATION_REQUIRED'].includes(request.workflow_status)
+    const matchesStatus = cargoStatusFilter === 'ALL'
+      || (cargoStatusFilter === 'NEEDS_ATTENTION'
+        ? needsAttention
+        : request.workflow_status === cargoStatusFilter)
+    return matchesText && matchesStatus
+  })
+
+  function updateReviewForm(requestId, field, value) {
+    setReviewForms((current) => ({
+      ...current,
+      [requestId]: {
+        classification_status: 'ALLOWED',
+        restriction_type: '',
+        reason: '',
+        comment: '',
+        ...current[requestId],
+        [field]: value,
+      },
+    }))
+  }
+
+  async function reviewRequest(request, action) {
+    const form = reviewForms[request.id] || {}
+    setError('')
+    setNotice('')
+    setActiveRequestId(request.id)
+    try {
+      const result = await apiRequest(`/api/admin/cargo-verifications/${request.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          action,
+          classification_status: action === 'APPROVE'
+            ? 'ALLOWED'
+            : action === 'REJECT' && form.classification_status === 'RESTRICTED'
+              ? 'RESTRICTED'
+              : null,
+          restriction_type: form.restriction_type || null,
+          reason: form.reason || null,
+          comment: form.comment || '',
+        }),
+      })
+      const updatedRequest = result.verification_request
+      setRequests((current) => current.map((item) =>
+        item.id === updatedRequest.id ? updatedRequest : item,
+      ))
+      setNotice(`${updatedRequest.cargo_name} ${action === 'APPROVE' ? 'approved' : action === 'REJECT' ? 'rejected' : 'returned for more information'}.`)
+    } catch (reviewError) {
+      setError(reviewError.message)
+    } finally {
+      setActiveRequestId(null)
+    }
+  }
+
+  return (
+    <article className="panel customs-admin-panel admin-page-panel">
+      <div className="panel-heading">
+        <div><h2>Cargo verification</h2><p>Review submitted cargo names, document the applicable regulations, and record each decision.</p></div>
+      </div>
+      {error && <p className="quote-error" role="alert">{error}</p>}
+      {notice && <p className="account-notice" role="status">{notice}</p>}
+      <div className="workflow-search-filters">
+        <label>
+          Search cargo verification
+          <input
+            type="search"
+            placeholder="Cargo, customer, or review status"
+            value={cargoSearch}
+            onChange={(event) => setCargoSearch(event.target.value)}
+          />
+        </label>
+        <label>
+          Filter requests
+          <select value={cargoStatusFilter} onChange={(event) => setCargoStatusFilter(event.target.value)}>
+            <option value="ALL">All requests</option>
+            <option value="NEEDS_ATTENTION">Needs attention</option>
+            <option value="AWAITING_ADMIN_REVIEW">Awaiting admin review</option>
+            <option value="MORE_INFORMATION_REQUIRED">More information required</option>
+            <option value="APPROVED">Approved</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
+        </label>
+      </div>
+      {isLoading
+        ? <p className="customs-admin-empty">Loading cargo verification requests…</p>
+        : filteredRequests.length
+          ? <div className="cargo-verification-list">
+            {filteredRequests.map((request) => {
+              const form = reviewForms[request.id] || {}
+              const awaitingReview = request.workflow_status === 'AWAITING_ADMIN_REVIEW'
+              const awaitingCustomer = request.workflow_status === 'MORE_INFORMATION_REQUIRED'
+              return (
+                <section className={`cargo-verification-item${awaitingReview || awaitingCustomer ? ' cargo-verification-needs-attention' : ''}`} key={request.id}>
+                  <header>
+                    <strong>{request.cargo_name}</strong>
+                    <span>{request.workflow_status.replaceAll('_', ' ')} · {request.classification_status}</span>
+                  </header>
+                  {awaitingReview && <small className="workflow-attention-label">Needs admin review</small>}
+                  {awaitingCustomer && <small className="workflow-attention-label">Customer action needed</small>}
+                  <p>{request.customer_name || request.customer_email} · {request.customer_email}</p>
+                  {request.details && <p><strong>Submitted details:</strong> {request.details}</p>}
+                  {request.admin_comment && <p><strong>Previous review note:</strong> {request.admin_comment}</p>}
+                  {awaitingReview && <>
+                    <label>
+                      Classification on rejection
+                      <select
+                        value={form.classification_status || 'ALLOWED'}
+                        onChange={(event) => updateReviewForm(request.id, 'classification_status', event.target.value)}
+                      >
+                        <option value="ALLOWED">Not restricted / unknown</option>
+                        <option value="RESTRICTED">Restricted</option>
+                      </select>
+                    </label>
+                    <label>
+                      Restriction type
+                      <input
+                        maxLength={120}
+                        value={form.restriction_type || ''}
+                        placeholder="e.g. Dangerous Goods"
+                        onChange={(event) => updateReviewForm(request.id, 'restriction_type', event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Applicable regulations and review reason
+                      <textarea
+                        maxLength={2000}
+                        rows={3}
+                        value={form.reason || ''}
+                        placeholder="Record the regulation check and cargo classification basis."
+                        onChange={(event) => updateReviewForm(request.id, 'reason', event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Decision note / information needed
+                      <textarea
+                        maxLength={2000}
+                        rows={2}
+                        value={form.comment || ''}
+                        placeholder="Required for rejection or more-information requests."
+                        onChange={(event) => updateReviewForm(request.id, 'comment', event.target.value)}
+                      />
+                    </label>
+                    <div className="customs-review-actions">
+                      <button type="button" className="secondary-button" disabled={activeRequestId === request.id} onClick={() => reviewRequest(request, 'REQUEST_MORE_INFORMATION')}>Request more information</button>
+                      <button type="button" className="primary-button" disabled={activeRequestId === request.id || !form.restriction_type?.trim() || !form.reason?.trim()} onClick={() => reviewRequest(request, 'APPROVE')}>Approve as allowed</button>
+                      <button
+                        type="button"
+                        className="delete-user-btn"
+                        disabled={activeRequestId === request.id
+                          || !(form.comment || '').trim()
+                          || (form.classification_status === 'RESTRICTED'
+                            && !(form.restriction_type || '').trim())
+                          || (form.classification_status === 'RESTRICTED'
+                            && !(form.reason || '').trim())}
+                        onClick={() => reviewRequest(request, 'REJECT')}
+                      >
+                        Reject request
+                      </button>
+                    </div>
+                  </>}
+                  <details>
+                    <summary>Review history ({request.history.length})</summary>
+                    <ol>
+                      {request.history.map((entry) => (
+                        <li key={entry.id}>
+                          <strong>{entry.action.replaceAll('_', ' ')}</strong> · {entry.workflow_status.replaceAll('_', ' ')} · {entry.classification_status}
+                          <small>{new Date(`${entry.created_at.replace(' ', 'T')}Z`).toLocaleString()}</small>
+                          {entry.comment && <p>{entry.comment}</p>}
+                          {entry.reason && <p>{entry.reason}</p>}
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                </section>
+              )
+            })}
+          </div>
+          : <p className="customs-admin-empty">{requests.length ? 'No cargo requests match the current search and filter.' : 'No cargo verification requests have been submitted.'}</p>}
+    </article>
+  )
+}
+
+function QuotationDialog({ routes, customers = null, defaultRouteId = '', inline = false, onClose, onSubmit }) {
   const [form, setForm] = useState({
     customer_user_id: '',
     route_id: defaultRouteId,
     cargo_type: '',
+    cargo_source: 'catalog',
+    cargo_verification_id: '',
     hs_code: '',
     containers: '1',
   })
   const [formError, setFormError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isReviewingSubmission, setIsReviewingSubmission] = useState(false)
   const [supportingFiles, setSupportingFiles] = useState({})
+  const [cargoMode, setCargoMode] = useState('catalog')
+  const [cargoCatalog, setCargoCatalog] = useState([])
+  const [manualCargoCatalog, setManualCargoCatalog] = useState([])
+  const [cargoRequests, setCargoRequests] = useState([])
+  const [cargoRequestQuery, setCargoRequestQuery] = useState('')
+  const [isLoadingCargo, setIsLoadingCargo] = useState(true)
+  const [cargoError, setCargoError] = useState('')
+  const [cargoNotice, setCargoNotice] = useState('')
+  const [manualCargoName, setManualCargoName] = useState('')
+  const [manualCargoDetails, setManualCargoDetails] = useState('')
+  const [editingManualRequestId, setEditingManualRequestId] = useState(null)
+  const [activeCargoRequest, setActiveCargoRequest] = useState(false)
   const selectedRoute = routes.find((route) => route.route_id === form.route_id)
+  const cargoRequestsPath = customers && form.customer_user_id
+    ? `/api/cargo-verifications?customer_user_id=${encodeURIComponent(form.customer_user_id)}`
+    : '/api/cargo-verifications'
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      apiRequest('/api/cargo-types'),
+      apiRequest(cargoRequestsPath),
+    ]).then(([catalogResult, requestResult]) => {
+      if (!active) return
+      setCargoCatalog(catalogResult.cargo_types)
+      setManualCargoCatalog(catalogResult.manual_cargo_types)
+      setCargoRequests(requestResult.verification_requests)
+      setCargoError('')
+    }).catch((error) => {
+      if (active) setCargoError(error.message)
+    }).finally(() => {
+      if (active) setIsLoadingCargo(false)
+    })
+    return () => { active = false }
+  }, [cargoRequestsPath])
+
+  const selectedCatalogCargo = cargoCatalog.find(
+    (cargo) => cargo.cargo_name === form.cargo_type,
+  )
+  const selectedManualCargo = manualCargoCatalog.find(
+    (cargo) => cargo.cargo_name === form.cargo_type,
+  )
+  const selectedCargo = cargoMode === 'catalog'
+    ? selectedCatalogCargo
+    : selectedManualCargo
+  const canSubmitCargo = cargoMode === 'catalog'
+    ? Boolean(selectedCatalogCargo && selectedCatalogCargo.status !== 'RESTRICTED')
+    : Boolean(
+      selectedManualCargo?.workflow_status === 'APPROVED' &&
+      selectedManualCargo.classification_status === 'ALLOWED',
+    )
+  const filteredCargoRequests = cargoRequests.filter((request) => (
+    `${request.cargo_name} ${request.workflow_status} ${request.classification_status} ${request.details || ''} ${request.reason || ''} ${request.admin_comment || ''}`
+      .toLowerCase()
+      .includes(cargoRequestQuery.trim().toLowerCase())
+  ))
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (!selectedCargo || !canSubmitCargo) {
+      setFormError(cargoMode === 'catalog'
+        ? 'Select cargo that is eligible for quotation.'
+        : 'Select a manually entered cargo item that has been approved as ALLOWED.')
+      return
+    }
     const missingRequiredDocuments = REQUIRED_SUPPORTING_DOCUMENT_TYPES.filter(
       (documentType) => !supportingFiles[documentType],
     )
@@ -1510,8 +1998,8 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
       setFormError(`Upload the required ${missingRequiredDocuments.join(' and ')} before submitting.`)
       return
     }
-    if (!form.route_id || !form.cargo_type.trim() || Number(form.containers) < 1) {
-      setFormError('Choose a route and enter the cargo and container details.')
+    if (!form.route_id || Number(form.containers) < 1) {
+      setFormError('Choose a route and enter the container details.')
       return
     }
     if (customers && !form.customer_user_id) {
@@ -1522,12 +2010,17 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
       setFormError('Pricing data is unavailable for the selected route.')
       return
     }
+    if (inline && !isReviewingSubmission) {
+      setIsReviewingSubmission(true)
+      setFormError('')
+      return
+    }
     setIsSubmitting(true)
     setFormError('')
     try {
       await onSubmit({
         ...form,
-        cargo_type: form.cargo_type.trim(),
+        cargo_type: selectedCargo.cargo_name,
         containers: Number(form.containers),
         supportingFiles,
       })
@@ -1538,9 +2031,104 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
     }
   }
 
+  async function submitManualCargoRequest() {
+    if (customers && !form.customer_user_id) {
+      setCargoError('Select a customer account before requesting cargo verification.')
+      return
+    }
+    if (!manualCargoName.trim()) {
+      setCargoError('Enter the custom cargo name to request verification.')
+      return
+    }
+    if (editingManualRequestId && !manualCargoDetails.trim()) {
+      setCargoError('Add the information requested by the administrator before resubmitting.')
+      return
+    }
+    setActiveCargoRequest(true)
+    setCargoError('')
+    setCargoNotice('')
+    try {
+      const request = await apiRequest(
+        editingManualRequestId
+          ? `/api/cargo-verifications/${editingManualRequestId}/resubmit`
+          : '/api/cargo-verifications',
+        {
+          method: editingManualRequestId ? 'PUT' : 'POST',
+          body: JSON.stringify({
+            cargo_name: manualCargoName,
+            details: manualCargoDetails,
+            ...(customers ? { customer_user_id: Number(form.customer_user_id) } : {}),
+          }),
+        },
+      )
+      const updatedRequest = request.verification_request
+      setCargoRequests((current) => [
+        updatedRequest,
+        ...current.filter((item) => item.id !== updatedRequest.id),
+      ])
+      setManualCargoCatalog((current) => [
+        {
+          id: updatedRequest.manual_catalog_id,
+          verification_id: updatedRequest.id,
+          cargo_name: updatedRequest.cargo_name,
+          workflow_status: updatedRequest.workflow_status,
+          classification_status: updatedRequest.classification_status,
+          restriction_type: updatedRequest.restriction_type,
+          reason: updatedRequest.reason,
+          admin_comment: updatedRequest.admin_comment,
+        },
+        ...current.filter((item) => item.id !== updatedRequest.manual_catalog_id),
+      ])
+      setEditingManualRequestId(null)
+      setManualCargoName('')
+      setManualCargoDetails('')
+      setCargoNotice(
+        editingManualRequestId
+          ? 'Cargo details resubmitted for administrator review.'
+          : 'Cargo verification request sent to the administrator.',
+      )
+    } catch (error) {
+      setCargoError(error.message)
+    } finally {
+      setActiveCargoRequest(false)
+    }
+  }
+
+  function editManualCargoRequest(request) {
+    setEditingManualRequestId(request.id)
+    setManualCargoName(request.cargo_name)
+    setManualCargoDetails(request.details)
+    setCargoError('')
+    setCargoNotice('')
+  }
+
+  function selectApprovedManualCargo(request) {
+    const sharedCargo = manualCargoCatalog.find(
+      (cargo) => cargo.id === request.manual_catalog_id,
+    )
+    setCargoMode('manual')
+    setForm((current) => ({
+      ...current,
+      cargo_type: sharedCargo?.cargo_name || request.cargo_name,
+      cargo_source: 'manual',
+      cargo_verification_id: sharedCargo?.verification_id
+        ? String(sharedCargo.verification_id)
+        : '',
+    }))
+    setFormError('')
+  }
+
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section className="quote-modal" role="dialog" aria-modal="true" aria-labelledby="quote-modal-title">
+    <div
+      className={inline ? 'customer-inline-quote' : 'modal-backdrop'}
+      onMouseDown={inline ? undefined : (event) => { if (event.target === event.currentTarget) onClose() }}
+    >
+      <section
+        className={`quote-modal${inline ? ' customer-inline-quote-panel' : ''}`}
+        role={inline ? undefined : 'dialog'}
+        aria-modal={inline ? undefined : true}
+        aria-labelledby="quote-modal-title"
+      >
         <div className="modal-heading">
           <div><div className="form-kicker">NEW REQUEST</div><h2 id="quote-modal-title">{customers ? 'Create a quotation' : 'Request a quotation'}</h2></div>
           <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" size={18} /></button>
@@ -1548,7 +2136,18 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
         <form onSubmit={handleSubmit}>
           {customers && <>
             <label htmlFor="quote-customer">Quotation account</label>
-            <select id="quote-customer" autoFocus value={form.customer_user_id} onChange={(event) => setForm((current) => ({ ...current, customer_user_id: event.target.value }))}>
+            <select id="quote-customer" autoFocus value={form.customer_user_id} onChange={(event) => {
+              setIsLoadingCargo(true)
+              setCargoRequests([])
+              setCargoError('')
+              setForm((current) => ({
+                ...current,
+                customer_user_id: event.target.value,
+                cargo_type: '',
+                cargo_source: 'catalog',
+                cargo_verification_id: '',
+              }))
+            }}>
               <option value="">Select an account</option>
               {customers.map((customer) => <option key={customer.id} value={customer.id}>
                 {customer.full_name || customer.email} ({customer.email})
@@ -1571,8 +2170,168 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
                 : ' · Pricing unavailable'}
             </option>)}
           </select>
-          <label htmlFor="quote-cargo">Cargo type</label>
-          <input id="quote-cargo" placeholder="e.g. Electronics" value={form.cargo_type} onChange={(event) => setForm((current) => ({ ...current, cargo_type: event.target.value }))} />
+          <fieldset className="cargo-workflow-options">
+            <legend>Cargo verification</legend>
+            <label>
+              <input
+                type="radio"
+                name="cargo-workflow"
+                checked={cargoMode === 'catalog'}
+                onChange={() => {
+                  setCargoMode('catalog')
+                  setForm((current) => ({ ...current, cargo_type: '', cargo_source: 'catalog', cargo_verification_id: '' }))
+                  setFormError('')
+                }}
+              />
+              Predefined cargo
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="cargo-workflow"
+                checked={cargoMode === 'manual'}
+                onChange={() => {
+                  setCargoMode('manual')
+                  setForm((current) => ({ ...current, cargo_type: '', cargo_source: 'manual', cargo_verification_id: '' }))
+                  setFormError('')
+                }}
+              />
+              Manual cargo entry
+            </label>
+          </fieldset>
+          {isLoadingCargo
+            ? <p>Loading cargo types…</p>
+            : cargoMode === 'catalog'
+              ? <>
+                <label htmlFor="quote-cargo">Cargo type</label>
+                <select
+                  id="quote-cargo"
+                  value={form.cargo_type}
+                  onChange={(event) => {
+                    setForm((current) => ({
+                      ...current,
+                      cargo_type: event.target.value,
+                      cargo_source: 'catalog',
+                      cargo_verification_id: '',
+                    }))
+                    setFormError('')
+                  }}
+                >
+                  <option value="">Select a cargo type</option>
+                  {cargoCatalog.map((cargo) => (
+                    <option key={cargo.cargo_name} value={cargo.cargo_name}>{cargo.cargo_name}</option>
+                  ))}
+                </select>
+                {selectedCatalogCargo && <div className={`cargo-classification cargo-classification-${selectedCatalogCargo.status.toLowerCase()}`} role="status">
+                  <strong>{selectedCatalogCargo.status}</strong>
+                  <span>{selectedCatalogCargo.restriction_type}</span>
+                  <p>{selectedCatalogCargo.reason}</p>
+                  {selectedCatalogCargo.status === 'PENDING' && <small>Quotation submission is allowed, but administrator verification is required before approval.</small>}
+                  {selectedCatalogCargo.status === 'RESTRICTED' && <small>This cargo cannot be submitted for quotation.</small>}
+                </div>}
+              </>
+              : <>
+                <label htmlFor="manual-cargo-name">Custom cargo name</label>
+                <input
+                  id="manual-cargo-name"
+                  maxLength={100}
+                  placeholder="Enter the cargo name"
+                  value={manualCargoName}
+                  onChange={(event) => setManualCargoName(event.target.value)}
+                />
+                <label htmlFor="manual-cargo-details">Cargo details or requested information</label>
+                <textarea
+                  id="manual-cargo-details"
+                  maxLength={2000}
+                  placeholder="Describe the cargo and provide any requested details."
+                  value={manualCargoDetails}
+                  onChange={(event) => setManualCargoDetails(event.target.value)}
+                  rows={3}
+                />
+                <button className="secondary-button" type="button" disabled={activeCargoRequest} onClick={submitManualCargoRequest}>
+                  {activeCargoRequest
+                    ? 'Sending…'
+                    : editingManualRequestId
+                      ? 'Update and resubmit'
+                      : 'Request cargo verification'}
+                </button>
+                <p className="cargo-workflow-note">Manual cargo stays UNKNOWN until an administrator reviews it. A matching name in the catalog will not be used to guess its status.</p>
+                <label htmlFor="shared-manual-cargo">Shared manual cargo catalog</label>
+                <select
+                  id="shared-manual-cargo"
+                  value={form.cargo_type}
+                  onChange={(event) => {
+                    const selected = manualCargoCatalog.find(
+                      (cargo) => cargo.cargo_name === event.target.value,
+                    )
+                    setForm((current) => ({
+                      ...current,
+                      cargo_type: selected?.cargo_name || '',
+                      cargo_source: 'manual',
+                      cargo_verification_id: selected?.verification_id
+                        ? String(selected.verification_id)
+                        : '',
+                    }))
+                    setFormError('')
+                  }}
+                >
+                  <option value="">Select shared manual cargo</option>
+                  {manualCargoCatalog.map((cargo) => (
+                    <option
+                      key={cargo.id}
+                      value={cargo.cargo_name}
+                    >
+                      {cargo.cargo_name} · {cargo.workflow_status.replaceAll('_', ' ')} · {cargo.classification_status}
+                    </option>
+                  ))}
+                </select>
+                <label className="cargo-request-search">
+                  <span>Search cargo verification requests</span>
+                  <input
+                    type="search"
+                    placeholder="Search cargo name or review status"
+                    value={cargoRequestQuery}
+                    onChange={(event) => setCargoRequestQuery(event.target.value)}
+                  />
+                </label>
+                <div className="cargo-verification-list">
+                  {filteredCargoRequests.map((request) => {
+                    const needsCustomerAction = request.workflow_status === 'MORE_INFORMATION_REQUIRED'
+                    const awaitingAdminReview = request.workflow_status === 'AWAITING_ADMIN_REVIEW'
+                    return <article
+                      className={`cargo-verification-item${needsCustomerAction || awaitingAdminReview ? ' cargo-verification-needs-attention' : ''}`}
+                      key={request.id}
+                    >
+                      <div>
+                        <strong>{request.cargo_name}</strong>
+                        <span>{request.workflow_status.replaceAll('_', ' ')} · {request.classification_status}</span>
+                      </div>
+                      {needsCustomerAction
+                        ? <small className="workflow-attention-label">Your action needed</small>
+                        : awaitingAdminReview
+                          ? <small className="workflow-attention-label">Awaiting admin review</small>
+                          : null}
+                      {request.reason && <p>{request.reason}</p>}
+                      {request.admin_comment && <p className="customer-admin-message">Administrator: {request.admin_comment}</p>}
+                      {request.workflow_status === 'MORE_INFORMATION_REQUIRED' && (
+                        <button className="text-button" type="button" onClick={() => editManualCargoRequest(request)}>Update and resubmit details</button>
+                      )}
+                      {request.workflow_status === 'APPROVED' && request.classification_status === 'ALLOWED' && (
+                        <button className="text-button" type="button" onClick={() => selectApprovedManualCargo(request)}>Use approved cargo for this quotation</button>
+                      )}
+                    </article>
+                  })}
+                  {!filteredCargoRequests.length && <p>{cargoRequests.length ? 'No cargo requests match this search.' : 'No manual cargo requests yet.'}</p>}
+                </div>
+                {selectedManualCargo && <div className={`cargo-classification cargo-classification-${selectedManualCargo.classification_status.toLowerCase()}`} role="status">
+                  <strong>{selectedManualCargo.classification_status} · {selectedManualCargo.workflow_status.replaceAll('_', ' ')}</strong>
+                  {selectedManualCargo.restriction_type && <span>{selectedManualCargo.restriction_type}</span>}
+                  {selectedManualCargo.reason && <p>{selectedManualCargo.reason}</p>}
+                  {selectedManualCargo.classification_status === 'RESTRICTED' && <small>This cargo cannot be submitted for quotation.</small>}
+                </div>}
+              </>}
+          {cargoError && <p className="form-message" role="alert">{cargoError}</p>}
+          {cargoNotice && <p className="account-notice" role="status">{cargoNotice}</p>}
           <label htmlFor="quote-hs-code">HS code (optional)</label>
           <input
             id="quote-hs-code"
@@ -1619,8 +2378,79 @@ function QuotationDialog({ routes, customers = null, defaultRouteId = '', onClos
                 </label>
               ))}
           </section>
+          {inline && isReviewingSubmission && <section className="shipment-submit-review" aria-label="Review shipment before submission">
+            <div className="shipment-submit-review-heading">
+              <span className="form-kicker">FINAL CHECK</span>
+              <h3>Review all shipment details</h3>
+              <p>Confirm the route, price, weather, cargo, and files before submitting.</p>
+            </div>
+            <dl className="shipment-submit-review-grid">
+              <div><dt>Route / ID</dt><dd>{selectedRoute?.origin} → {selectedRoute?.destination} · {selectedRoute?.route_id}</dd></div>
+              <div><dt>Recommendation</dt><dd>{selectedRoute ? getRouteRecommendationLabel(selectedRoute) : 'Not selected'}</dd></div>
+              <div><dt>Estimated price</dt><dd>{selectedRoute?.selling_price_per_container_usd != null
+                ? `${formatUsd(selectedRoute.selling_price_per_container_usd)} / container · ${formatUsd(selectedRoute.selling_price_per_container_usd * Number(form.containers))} total`
+                : 'Unavailable'}</dd></div>
+              <div><dt>Weather</dt><dd>{selectedRoute
+                ? `${getRouteWeatherRisk(selectedRoute).label} · ${selectedRoute.weather?.weather_condition || 'Condition unavailable'}`
+                : 'Unavailable'}</dd></div>
+              <div><dt>Cargo type</dt><dd>{selectedCargo?.cargo_name || 'Not selected'}</dd></div>
+              <div><dt>HS code provided</dt><dd>{form.hs_code.trim() ? 'Yes' : 'No'}</dd></div>
+              <div><dt>Restricted cargo</dt><dd>{selectedCargo?.status === 'RESTRICTED' || selectedCargo?.classification_status === 'RESTRICTED' ? 'Yes' : 'No'}</dd></div>
+              <div><dt>Restriction type</dt><dd>{selectedCargo?.restriction_type || 'None'}</dd></div>
+              <div><dt>Containers</dt><dd>{form.containers} × 40 ft</dd></div>
+              <div><dt>Customs status</dt><dd>Pending document and administrator verification</dd></div>
+            </dl>
+            {selectedRoute && <>
+              <PricingBreakdown
+                quote={{
+                  ...selectedRoute,
+                  total_quotation_usd: selectedRoute.selling_price_per_container_usd
+                    * Number(form.containers),
+                }}
+                customerView
+              />
+              <WeatherBreakdown quote={selectedRoute} open />
+            </>}
+            <details className="pricing-breakdown shipment-submit-review-documents">
+              <summary>Supporting document check</summary>
+              <ul>
+                {SUPPORTING_DOCUMENT_TYPES.map((documentType) => (
+                  <li key={documentType}>
+                    <span>{documentType}{REQUIRED_SUPPORTING_DOCUMENT_TYPES.includes(documentType) ? ' · Required' : ' · Optional'}</span>
+                    <strong className={supportingFiles[documentType] ? 'document-ready' : 'document-not-selected'}>
+                      {supportingFiles[documentType]
+                        ? `Yes · ${supportingFiles[documentType].name}`
+                        : 'No'}
+                    </strong>
+                    {supportingFiles[documentType] && (
+                      <button
+                        type="button"
+                        className="view-all"
+                        onClick={() => openSupportingFile(supportingFiles[documentType])}
+                      >
+                        View
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <small>Selected files upload after you confirm. Admin document verification will be shown in the saved customs report.</small>
+            </details>
+          </section>}
           {formError && <p className="form-message" role="alert">{formError}</p>}
-          <div className="modal-actions"><button className="cancel-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" type="submit" disabled={isSubmitting || !routes.length || (customers && !customers.length) || selectedRoute?.pricing_status === 'not_found'}>{isSubmitting ? 'Submitting…' : 'Submit request'} <Icon name="arrow" size={16} /></button></div>
+          <div className="modal-actions">
+            <button className="cancel-button" type="button" onClick={isReviewingSubmission && inline ? () => setIsReviewingSubmission(false) : onClose}>
+              {isReviewingSubmission && inline ? 'Back to edit' : 'Cancel'}
+            </button>
+            <button className="primary-button" type="submit" disabled={isSubmitting || isLoadingCargo || !canSubmitCargo || !routes.length || (customers && !customers.length) || selectedRoute?.pricing_status === 'not_found'}>
+              {isSubmitting
+                ? 'Submitting…'
+                : inline
+                  ? isReviewingSubmission ? 'Confirm & submit' : 'Review shipment'
+                  : 'Submit request'}
+              <Icon name="arrow" size={16} />
+            </button>
+          </div>
         </form>
       </section>
     </div>
@@ -1920,6 +2750,7 @@ function CustomerRevisionForm({ quote, routes, isSubmitting, onSubmit, onCancel 
 function QuotationDetailModal({ quote, onClose, onUpdateStatus, onUpdateCustomsStatus }) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [error, setError] = useState('')
+  const [statusNotice, setStatusNotice] = useState('')
   const [currentStatus, setCurrentStatus] = useState(quote.status)
   const [adminComment, setAdminComment] = useState(quote.adminComment || '')
   const [customsStatus, setCustomsStatus] = useState(quote.customsStatusCode || 'PENDING_VERIFICATION')
@@ -1992,9 +2823,13 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus, onUpdateCustomsS
   async function handleStatusChange(newStatus) {
     setIsUpdating(true)
     setError('')
+    setStatusNotice('')
     try {
       const updated = await onUpdateStatus(quote.rawId, newStatus, adminComment)
       setCurrentStatus(updated.status)
+      if (updated.canonicalStatus === 'APPROVED') {
+        setStatusNotice('Quotation approved successfully.')
+      }
     } catch (err) {
       setError(err.message || 'Failed to update status.')
     } finally {
@@ -2088,6 +2923,12 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus, onUpdateCustomsS
             <span className="verify-label">Cargo & Containers</span>
             <strong>{quote.cargo}</strong>
             <small className="verify-sub">{quote.containers} × 40ft Container{quote.containers > 1 ? 's' : ''}</small>
+            <small className="verify-sub">
+              {quote.cargoClassificationStatus} · {quote.cargoRestrictionType || 'Unclassified'}
+            </small>
+            {quote.cargoClassificationStatus === 'PENDING' && <small className="verify-sub">
+              Administrator verification required: {quote.cargoReason}
+            </small>}
           </div>
 
           <div className="verify-block">
@@ -2298,6 +3139,7 @@ function QuotationDetailModal({ quote, onClose, onUpdateStatus, onUpdateCustomsS
         <div className="verify-action-section">
           <span className="verify-action-title">Verify & Update Status:</span>
           {error && <p className="form-message" role="alert">{error}</p>}
+          {statusNotice && <p className="quotation-approval-success" role="status"><Icon name="check" size={15} />{statusNotice}</p>}
           <div className="verify-status-buttons">
             <button
               type="button"
@@ -2571,17 +3413,26 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const [routes, setRoutes] = useState([])
   const [quotes, setQuotes] = useState([])
   const [createdQuoteForPdf, setCreatedQuoteForPdf] = useState(null)
+  const [hasLoadedQuotes, setHasLoadedQuotes] = useState(false)
   const [dataError, setDataError] = useState('')
   const [showQuoteForm, setShowQuoteForm] = useState(false)
   const [selectedRouteId, setSelectedRouteId] = useState('')
   const [originFilter, setOriginFilter] = useState('')
   const [destinationFilter, setDestinationFilter] = useState('')
+  const [hasSearchedRoutes, setHasSearchedRoutes] = useState(false)
   const [activeRouteId, setActiveRouteId] = useState('')
   const [quoteQuery, setQuoteQuery] = useState('')
   const [quoteStatusFilter, setQuoteStatusFilter] = useState('All statuses')
   const [trackingQuote, setTrackingQuote] = useState(null)
   const [showProfileEditor, setShowProfileEditor] = useState(false)
-  const [activePage, setActivePage] = useState('dashboard')
+  const customerPageStorageKey = `amfo.customer-page.${user.email.toLowerCase()}`
+  const createdQuoteStorageKey = `amfo.customer-created-quote.${user.email.toLowerCase()}`
+  const [activePage, setActivePage] = useState(() => {
+    const savedPage = window.sessionStorage.getItem(customerPageStorageKey)
+    return ['dashboard', 'tracking', 'profile', 'support', 'feedback', 'quotation-success'].includes(savedPage)
+      ? savedPage
+      : 'dashboard'
+  })
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const [isRefreshing, setIsRefreshing] = useState(false)
@@ -2589,6 +3440,10 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const [quoteActionMessage, setQuoteActionMessage] = useState('')
   const [activeQuoteActionId, setActiveQuoteActionId] = useState(null)
   const [comparisonQuoteId, setComparisonQuoteId] = useState(null)
+  useEffect(() => {
+    window.sessionStorage.setItem(customerPageStorageKey, activePage)
+  }, [activePage, customerPageStorageKey])
+
   const displayName = user.full_name || user.email.split('@')[0]
   const [currentDateTime] = useState(() => new Date())
   const welcome = getTimeBasedWelcome(currentDateTime)
@@ -2596,6 +3451,8 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
   const currentDate = currentDateTime.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
   const pageTitle = activePage === 'tracking'
     ? 'Live Tracking'
+    : activePage === 'quotation-success'
+      ? 'Quotation confirmed'
     : activePage === 'profile'
       ? 'My profile'
       : activePage === 'support'
@@ -2603,6 +3460,10 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
         : activePage === 'feedback'
           ? 'Feedback'
           : 'Dashboard'
+  const savedCreatedQuoteId = window.sessionStorage.getItem(createdQuoteStorageKey)
+  const confirmationQuote = createdQuoteForPdf || quotes.find(
+    (quote) => String(quote.rawId) === savedCreatedQuoteId,
+  )
 
   const refreshData = useCallback(async () => {
     setIsRefreshing(true)
@@ -2621,6 +3482,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
       .filter((result) => result.status === 'rejected')
       .map((result) => result.reason.message)
     if (errors.length) setDataError(errors.join(' '))
+    setHasLoadedQuotes(true)
     setIsRefreshing(false)
   }, [])
 
@@ -2638,6 +3500,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
       } else {
         setDataError((current) => [current, results[1].reason.message].filter(Boolean).join(' '))
       }
+      setHasLoadedQuotes(true)
     })
     return () => { active = false }
   }, [])
@@ -2671,13 +3534,6 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
       : [],
     [routes, normalizedOriginFilter, normalizedDestinationFilter],
   )
-  const shippingLaneCount = useMemo(
-    () => new Set(routes.map((route) => JSON.stringify([
-      route.origin.trim().toLowerCase(),
-      route.destination.trim().toLowerCase(),
-    ]))).size,
-    [routes],
-  )
   const matchingRouteGroups = useMemo(() => {
     const groups = new Map()
     matchingRoutes.forEach((route) => {
@@ -2699,14 +3555,27 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
     })
     return [...groups.values()]
   }, [matchingRoutes])
-  const activeRoute = matchingRoutes.find((route) => route.route_id === activeRouteId)
+  const activeRoute = hasSearchedRoutes
+    ? matchingRoutes.find((route) => route.route_id === activeRouteId)
+    : null
   const filteredQuotes = useMemo(() => {
     return quotes.filter((q) => {
-      const matchesText = `${q.id} ${q.route} ${q.cargo} ${q.dayOfWeek} ${q.date}`.toLowerCase().includes(quoteQuery.toLowerCase())
+      const matchesText = `${q.id} ${q.routeId} ${q.route} ${q.cargo} ${q.hsCode} ${q.customsStatus} ${q.canonicalStatus} ${q.shipmentStatus} ${q.adminComment} ${q.dayOfWeek} ${q.date}`
+        .toLowerCase()
+        .includes(quoteQuery.trim().toLowerCase())
       const matchesStatus = quoteStatusFilter === 'All statuses'
         || (quoteStatusFilter === 'Changed'
           ? q.priceChanged || q.marginChanged || q.weatherChanged
-          : q.status === quoteStatusFilter)
+          : quoteStatusFilter === 'Needs attention'
+            ? ['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(q.canonicalStatus)
+              || ['WARNING', 'RESTRICTED'].includes(q.customsStatusCode)
+              || q.priceChanged
+              || q.weatherChanged
+            : quoteStatusFilter.startsWith('Customs: ')
+              ? q.customsStatusCode === quoteStatusFilter.slice('Customs: '.length)
+              : quoteStatusFilter.startsWith('Shipment: ')
+                ? q.shipmentStatus === quoteStatusFilter.slice('Shipment: '.length)
+                : q.status === quoteStatusFilter)
       return matchesText && matchesStatus
     })
   }, [quotes, quoteQuery, quoteStatusFilter])
@@ -2720,6 +3589,8 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
 
   function returnToDashboard() {
     setActivePage('dashboard')
+    window.sessionStorage.removeItem(createdQuoteStorageKey)
+    setCreatedQuoteForPdf(null)
     setShowQuoteForm(false)
     setSelectedRouteId('')
     setOriginFilter('')
@@ -2749,6 +3620,10 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
       body: JSON.stringify({
         route_id: form.route_id,
         cargo_type: form.cargo_type,
+        cargo_source: form.cargo_source,
+        cargo_verification_id: form.cargo_verification_id
+          ? Number(form.cargo_verification_id)
+          : null,
         hs_code: form.hs_code.trim() || null,
         containers: Number(form.containers),
       }),
@@ -2756,6 +3631,8 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
     const newQuote = quoteFromApi(result)
     setQuotes((current) => [newQuote, ...current])
     setCreatedQuoteForPdf(newQuote)
+    window.sessionStorage.setItem(createdQuoteStorageKey, String(newQuote.rawId))
+    setActivePage('quotation-success')
     setShowQuoteForm(false)
     setQuoteActionError('')
     try {
@@ -2901,21 +3778,80 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
           </div>
         </header>
         <main className="customer-content">
+        {activePage === 'quotation-success' ? (
+          confirmationQuote
+            ? <section className="quotation-success-page" aria-labelledby="quotation-success-title">
+              <div className="quotation-success-card">
+                <span className="quotation-success-icon"><Icon name="check" size={30} /></span>
+                <div className="form-kicker">QUOTATION SUBMITTED</div>
+                <h1 id="quotation-success-title">Thank you, {displayName.trim().split(/\s+/)[0]}!</h1>
+                <p className="quotation-success-message">
+                  Quotation <strong>{confirmationQuote.id}</strong> was created successfully.
+                </p>
+                <p className="quotation-success-detail">
+                  Your shipment details are saved. You can review its status and documents in Live Tracking.
+                </p>
+                {quoteActionError && <p className="quote-error" role="alert">{quoteActionError}</p>}
+                <div className="quotation-success-actions">
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      window.sessionStorage.removeItem(createdQuoteStorageKey)
+                      setCreatedQuoteForPdf(null)
+                      setActivePage('dashboard')
+                      window.scrollTo({ top: 0, behavior: 'smooth' })
+                    }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    className="download-pdf-button"
+                    onClick={() => downloadQuotationPdf(
+                      confirmationQuote,
+                      routes.find((route) => route.route_id === confirmationQuote.routeId),
+                    )}
+                  >
+                    <Icon name="download" size={14} /> Download PDF
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => {
+                      setQuoteQuery(confirmationQuote.id)
+                      setQuoteStatusFilter('All statuses')
+                      window.sessionStorage.removeItem(createdQuoteStorageKey)
+                      setCreatedQuoteForPdf(null)
+                      setActivePage('tracking')
+                      window.scrollTo({ top: 0, behavior: 'smooth' })
+                    }}
+                  >
+                    Next: Live Tracking <Icon name="arrow" size={16} />
+                  </button>
+                </div>
+              </div>
+            </section>
+            : hasLoadedQuotes
+              ? <section className="quotation-success-page">
+                <div className="quotation-success-card">
+                  <div className="form-kicker">QUOTATION DETAILS</div>
+                  <h1>Confirmation unavailable</h1>
+                  <p className="quotation-success-detail">This quotation could not be loaded. Return to your dashboard to continue.</p>
+                  <div className="quotation-success-actions">
+                    <button type="button" className="primary-button" onClick={returnToDashboard}>Back to Dashboard</button>
+                  </div>
+                </div>
+              </section>
+              : <p className="quotation-success-loading" role="status">Loading your quotation confirmation…</p>
+        ) : <>
         {authNotice && <p className="account-notice" role="status">{authNotice}</p>}
         {activePage === 'dashboard' && <section className="customer-welcome">
           <div><div className="form-kicker">AMFO CUSTOMER ACCOUNT</div><h1>{welcome.greeting}, {displayName.split(' ')[0]}</h1><p>{welcome.message} Explore shipping lanes and manage your freight requests.</p></div>
-          <button className="primary-button" type="button" onClick={() => { setSelectedRouteId(''); setShowQuoteForm(true) }} disabled={!routes.length}><Icon name="plus" size={17} /> Request a quote</button>
+          <button className="primary-button" type="button" onClick={() => document.getElementById('shipping-route-workflow')?.scrollIntoView({ behavior: 'smooth' })} disabled={!routes.length}><Icon name="plus" size={17} /> Start a shipment</button>
         </section>}
         {logoutError && <p className="logout-error" role="alert">{logoutError}</p>}
         {dataError && <p className="logout-error" role="alert">{dataError}</p>}
-        {createdQuoteForPdf && <div className="quote-created-notice" role="status">
-          <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
-          <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf, routes.find((route) => route.route_id === createdQuoteForPdf.routeId))}>
-            <Icon name="download" size={14} /> Download PDF
-          </button>
-          <button type="button" className="dismiss-notice" onClick={() => setCreatedQuoteForPdf(null)}>Dismiss</button>
-        </div>}
-
         {activePage === 'profile' ? <>
           <section className="customer-account-card">
             <span className="customer-account-icon"><Icon name="users" size={20} /></span>
@@ -2942,10 +3878,10 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
           <article><span>My quotations</span><strong>{quotes.length}</strong><small>Total requests submitted</small></article>
           <article><span>Awaiting review</span><strong>{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</strong><small>Pending or in review</small></article>
           <article><span>Approved</span><strong>{quotes.filter((quote) => quote.status === 'Approved' || quote.status === 'Verified').length}</strong><small>Approved or verified requests</small></article>
-          <article><span>Shipping lanes</span><strong>{shippingLaneCount.toLocaleString()}</strong><small>{routes.length.toLocaleString()} route options to compare</small></article>
+          <article><span>Total routes</span><strong>{routes.length.toLocaleString()}</strong><small>Available route options to compare</small></article>
         </section>
 
-        <section className="customer-section">
+        <section className="customer-section" id="shipping-route-workflow">
           <div className="customer-section-heading">
             <div>
               <div className="form-kicker">PLAN YOUR SHIPMENT</div>
@@ -2954,9 +3890,9 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
             </div>
 
             <span className="route-total">
-              {normalizedOriginFilter && normalizedDestinationFilter
+              {hasSearchedRoutes
                 ? `${matchingRouteGroups.length} lane${matchingRouteGroups.length === 1 ? '' : 's'} · ${matchingRoutes.length} option${matchingRoutes.length === 1 ? '' : 's'}`
-                : 'Enter both places to search'}
+                : 'Enter both places, then analyze'}
             </span>
           </div>
 
@@ -2973,6 +3909,8 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                   setOriginFilter(event.target.value)
                   setDestinationFilter('')
                   setActiveRouteId('')
+                  setShowQuoteForm(false)
+                  setHasSearchedRoutes(false)
                 }}
               />
               <datalist id="customer-origin-options">{routeOrigins.map((origin) => <option key={origin} value={origin} />)}</datalist>
@@ -2988,17 +3926,34 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                 onChange={(event) => {
                   setDestinationFilter(event.target.value)
                   setActiveRouteId('')
+                  setShowQuoteForm(false)
+                  setHasSearchedRoutes(false)
                 }}
               />
               <datalist id="customer-destination-options">{routeDestinations.map((destination) => <option key={destination} value={destination} />)}</datalist>
             </label>
           </div>
 
+          <div className="customer-route-search-actions">
+            <button
+              className="primary-button"
+              type="button"
+              disabled={!normalizedOriginFilter || !normalizedDestinationFilter || !routes.length}
+              onClick={() => {
+                setHasSearchedRoutes(true)
+                setActiveRouteId('')
+                setShowQuoteForm(false)
+              }}
+            >
+              <Icon name="search" size={15} /> Analyze routes
+            </button>
+          </div>
+
           <div className="customer-route-results" aria-label="Matching routes grouped by shipping lane">
             {!routes.length
               ? <p className="customer-empty">Loading route catalog…</p>
-              : !normalizedOriginFilter || !normalizedDestinationFilter
-                ? <p className="customer-empty">Enter both an origin and destination to find available routes.</p>
+              : !hasSearchedRoutes
+                ? <p className="customer-empty">Enter an origin and destination, then select Analyze routes.</p>
               : matchingRouteGroups.length
                 ? matchingRouteGroups.map((group) => (
                   <section className="customer-route-group" key={group.key} aria-label={`${group.origin} to ${group.destination} route options`}>
@@ -3016,7 +3971,10 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                           type="button"
                           aria-pressed={activeRouteId === route.route_id}
                           aria-label={`Select ${route.route_id}, ${recommendationLabel} route`}
-                          onClick={() => setActiveRouteId(route.route_id)}
+                          onClick={() => {
+                            setActiveRouteId(route.route_id)
+                            setShowQuoteForm(false)
+                          }}
                         >
                           <span>
                             <strong>{route.route_id}</strong>
@@ -3042,7 +4000,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                 : <p className="customer-empty">Route unavailable from “{originFilter.trim()}” to “{destinationFilter.trim()}”.</p>}
           </div>
 
-          {matchingRoutes.length > 0 && (
+          {hasSearchedRoutes && matchingRoutes.length > 0 && (
             <Suspense fallback={<div className="route-map customer-osm-route-map map-loading">Loading map…</div>}>
               <RouteMap
                 routes={matchingRoutes}
@@ -3085,10 +4043,19 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               disabled={activeRoute.pricing_status !== 'success'}
               onClick={() => { setSelectedRouteId(activeRoute.route_id); setShowQuoteForm(true) }}
             >
-              {activeRoute.pricing_status === 'success' ? 'Request this route' : 'Pricing unavailable'}
+              {activeRoute.pricing_status === 'success' ? 'Continue with this route' : 'Pricing unavailable'}
               {activeRoute.pricing_status === 'success' && <Icon name="arrow" size={14} />}
             </button>
           </article>}
+          {showQuoteForm && activeRoute && (
+            <QuotationDialog
+              routes={routes}
+              defaultRouteId={selectedRouteId}
+              inline
+              onClose={() => setShowQuoteForm(false)}
+              onSubmit={requestQuote}
+            />
+          )}
         </section>
         </>}
 
@@ -3142,7 +4109,7 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               <Icon name="search" size={16} />
               <input
                 type="search"
-                placeholder="Search your quotations by quote ID, route, cargo..."
+                placeholder="Search quote ID, route, cargo, HS code, or status..."
                 value={quoteQuery}
                 onChange={(e) => setQuoteQuery(e.target.value)}
               />
@@ -3160,14 +4127,31 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
               <option>Rejected</option>
               <option>Resubmitted</option>
               <option>Changed</option>
+              <option>Needs attention</option>
+              <option>Customs: Pending Verification</option>
+              <option>Customs: Valid</option>
+              <option>Customs: Warning</option>
+              <option>Customs: Restricted</option>
+              {SHIPMENT_STATUSES.map((shipmentStatus) => (
+                <option key={shipmentStatus}>Shipment: {shipmentStatus}</option>
+              ))}
             </select>
           </div>
 
           {filteredQuotes.length
-            ? <div className="customer-quote-list">{filteredQuotes.map((quote) => <article className={`customer-quote-row ${['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus) ? 'revision-quote-row' : ''}`} key={quote.id}>
+            ? <div className="customer-quote-list">{filteredQuotes.map((quote) => {
+              const needsAttention = (
+                ['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus)
+                || ['WARNING', 'RESTRICTED'].includes(quote.customsStatusCode)
+                || quote.priceChanged
+                || quote.weatherChanged
+              )
+              return <article className={`customer-quote-row${needsAttention ? ' customer-quote-needs-attention' : ''}${['REVISION_REQUIRED', 'CHANGES_REQUESTED'].includes(quote.canonicalStatus) ? ' revision-quote-row' : ''}`} key={quote.id}>
                 <span className="customer-quote-id">{quote.id}<small>{quote.dayOfWeek}</small></span>
                 <span>
                   <strong>{quote.route}</strong>
+                  {needsAttention && <small className="workflow-attention-label">Needs attention</small>}
+                  {quote.canonicalStatus === 'APPROVED' && <small className="customer-approval-success"><Icon name="check" size={13} />Quotation approved successfully</small>}
                   <small>{quote.cargo} · {quote.containers} {quote.containers > 1 ? 'containers' : 'container'} · {quote.date}</small>
                   <small>HS code: {quote.hsCode || 'Not provided'}</small>
                   <small>
@@ -3239,14 +4223,15 @@ function CustomerPortal({ user, onLogout, onProfileUpdate, authNotice }) {
                     <Icon name="compass" size={13} /> Track Route
                   </button>
                 </span>
-              </article>)}</div>
+              </article>
+            })}</div>
             : <div className="customer-empty">{quoteQuery || quoteStatusFilter !== 'All statuses' ? 'No quotation requests match your search.' : 'No quotation requests yet. Start from Dashboard to find a shipping route.'}</div>}
         </section>
         </>}
         </>}
+        </>}
         </main>
       </div>
-      {showQuoteForm && <QuotationDialog routes={routes} defaultRouteId={selectedRouteId} onClose={() => setShowQuoteForm(false)} onSubmit={requestQuote} />}
       {trackingQuote && <RouteTrackerModal quote={trackingQuote} onClose={() => setTrackingQuote(null)} />}
       {showProfileEditor && <ProfileEditor user={user} onClose={() => setShowProfileEditor(false)} onSave={onProfileUpdate} />}
     </div>
@@ -3289,7 +4274,24 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [selectedShipmentQuote, setSelectedShipmentQuote] = useState(null)
   const [trackingQuote, setTrackingQuote] = useState(null)
   const [showProfileEditor, setShowProfileEditor] = useState(false)
-  const [activeNav, setActiveNav] = useState('Dashboard')
+  const adminPageStorageKey = `amfo.admin-page.${user.email.toLowerCase()}`
+  const [activeNav, setActiveNav] = useState(() => {
+    const savedPage = window.sessionStorage.getItem(adminPageStorageKey)
+    return [
+      'Dashboard',
+      'Quotations',
+      'Customer Details',
+      'Supporting Documents',
+      'Cargo Verification',
+      'Routes',
+      'Pricing Management',
+      'Weather Management',
+      'Stakeholder Feedback',
+      'My profile',
+    ].includes(savedPage)
+      ? savedPage
+      : 'Dashboard'
+  })
   const [routeError, setRouteError] = useState('')
   const [quoteError, setQuoteError] = useState('')
   const [accountNotice, setAccountNotice] = useState('')
@@ -3312,6 +4314,9 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
   const [weatherNotice, setWeatherNotice] = useState('')
   const [feedbackError, setFeedbackError] = useState('')
   const [isLoadingFeedback, setIsLoadingFeedback] = useState(false)
+  useEffect(() => {
+    window.sessionStorage.setItem(adminPageStorageKey, activeNav)
+  }, [activeNav, adminPageStorageKey])
 
   const [currentDateTime] = useState(() => new Date())
   const currentDay = currentDateTime.toLocaleDateString('en-US', { weekday: 'long' })
@@ -3621,17 +4626,19 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     (total, month) => total + month.profit,
     0,
   )
-  const quoteStatusData = useMemo(() => [
-    { status: 'Pending', color: '#dfa337' },
-    { status: 'In Review', color: '#7185d5' },
-    { status: 'Resubmitted', color: '#338da0' },
-    { status: 'Approved', color: '#19836f' },
-    { status: 'Rejected', color: '#c45d53' },
-  ].map(({ status, color }) => ({
-    status,
-    color,
-    count: quotes.filter((quote) => quote.status === status).length,
-  })), [quotes])
+  const quoteStatusData = useMemo(() => {
+    const counts = new Map(QUOTATION_STATUS_ORDER.map((status) => [status, 0]))
+    quotes
+      .filter((quote) => !HIDDEN_DASHBOARD_STATUSES.has(quote.status))
+      .forEach((quote) => {
+        counts.set(quote.status, (counts.get(quote.status) || 0) + 1)
+      })
+    return [...counts].map(([status, count]) => ({
+      status,
+      color: QUOTATION_STATUS_COLORS[status] || '#8b9aa2',
+      count,
+    }))
+  }, [quotes])
   const quoteTrendData = useMemo(() => {
     const countsByDate = new Map()
     quotes.forEach((quote) => {
@@ -3748,6 +4755,10 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
         customer_user_id: Number(form.customer_user_id),
         route_id: form.route_id,
         cargo_type: form.cargo_type,
+        cargo_source: form.cargo_source,
+        cargo_verification_id: form.cargo_verification_id
+          ? Number(form.cargo_verification_id)
+          : null,
         hs_code: form.hs_code.trim() || null,
         containers: Number(form.containers),
       }),
@@ -4072,6 +5083,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
     { label: 'Quotations', icon: 'file', count: quotes.length },
     { label: 'Customer Details', icon: 'users', count: customerCount },
     { label: 'Supporting Documents', icon: 'file' },
+    { label: 'Cargo Verification', icon: 'file' },
     { label: 'Routes', icon: 'ship' },
     { label: 'Pricing Management', icon: 'settings' },
     { label: 'Weather Management', icon: 'cloud' },
@@ -4156,7 +5168,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
           {authNotice && <p className="account-notice" role="status">{authNotice}</p>}
           {accountNotice && <p className="account-notice" role="status">{accountNotice}</p>}
           {createdQuoteForPdf && <div className="quote-created-notice" role="status">
-            <span>Quotation {createdQuoteForPdf.id} created successfully.</span>
+            <span className="quote-created-confirmation"><Icon name="check" size={16} />Quotation {createdQuoteForPdf.id} created successfully.</span>
             <button type="button" className="download-pdf-button" onClick={() => downloadQuotationPdf(createdQuoteForPdf, routes.find((route) => route.route_id === createdQuoteForPdf.routeId))}>
               <Icon name="download" size={14} /> Download PDF
             </button>
@@ -4174,7 +5186,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
           <section className="metrics-grid" aria-label="Business overview">
             <article className="metric-card"><div className="metric-heading"><span>Total quotations</span><span className="metric-icon blue"><Icon name="file" size={17} /></span></div><div className="metric-number">{String(quotes.length).padStart(3, '0')}</div><div className="metric-foot"><span className="metric-neutral">Persistent requests</span></div><div className="metric-spark spark-blue"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Total routes</span><span className="metric-icon teal"><Icon name="ship" size={18} /></span></div><div className="metric-number">{routes.length}</div><div className="metric-foot"><span className="metric-neutral">{directRouteCount} direct · {indirectRouteCount} indirect</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
-            <article className="metric-card"><div className="metric-heading"><span>Pending review</span><span className="metric-icon amber"><Icon name="clock" size={18} /></span></div><div className="metric-number">{quotes.filter((quote) => quote.status === 'Pending' || quote.status === 'In Review').length}</div><div className="metric-foot"><span className="metric-neutral">Awaiting verification</span></div><div className="metric-spark spark-amber"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
+            <article className="metric-card"><div className="metric-heading"><span>Pending review</span><span className="metric-icon amber"><Icon name="clock" size={18} /></span></div><div className="metric-number">{quotes.filter((quote) => PENDING_REVIEW_STATUSES.has(quote.status)).length}</div><div className="metric-foot"><span className="metric-neutral">Awaiting verification</span></div><div className="metric-spark spark-amber"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Customer accounts</span><span className="metric-icon violet"><Icon name="users" size={18} /></span></div><div className="metric-number">{customerCount}</div><div className="metric-foot"><span className="metric-neutral">Registered customers</span></div><div className="metric-spark spark-violet"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
             <article className="metric-card"><div className="metric-heading"><span>Approved quote profit</span><span className="metric-icon teal"><Icon name="check" size={17} /></span></div><div className="metric-number profit-metric-number">{formatUsd(approvedQuotationProfit)}</div><div className="metric-foot"><span className="metric-neutral">Estimated profit · {approvedProfitRangeData.quotes.length} approved · {approvedProfitRangeLabel}</span></div><div className="metric-spark spark-teal"><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></article>
           </section>
@@ -4410,10 +5422,11 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                 <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
                   <option>All statuses</option>
                   <option>Pending</option>
-                  <option>In Review</option>
+                  <option>Submitted</option>
+                  <option>Changes Requested</option>
+                  <option>Resubmitted</option>
                   <option>Approved</option>
                   <option>Rejected</option>
-                  <option>Resubmitted</option>
                 </select>
               </div>
               {quoteError && <p className="quote-error" role="alert">{quoteError}</p>}
@@ -4441,7 +5454,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
                     </div>
                   </td>
                 </tr>)}
-                {filteredQuotes.length === 0 && <tr><td className="empty-row" colSpan="8">{query || statusFilter !== 'All statuses' || customerFilter !== 'All customers' ? 'No quotations match your filters.' : 'No customer quotations yet.'}</td></tr>}
+                {filteredQuotes.length === 0 && <tr><td className="empty-row" colSpan="9">{query || statusFilter !== 'All statuses' || customerFilter !== 'All customers' ? 'No quotations match your filters.' : 'No customer quotations yet.'}</td></tr>}
               </tbody></table></div>
               <div className="table-footer"><span>Showing <strong>{filteredQuotes.length}</strong> of <strong>{quotes.length}</strong> quotations</span><div className="pagination"><button type="button" aria-label="Previous page" disabled>‹</button><button type="button" className="page-current">1</button><button type="button" aria-label="Next page" disabled>›</button></div></div>
           </article>}
@@ -4555,6 +5568,7 @@ function Dashboard({ user, onLogout, onProfileUpdate, authNotice }) {
           </article>}
 
           {activeNav === 'Supporting Documents' && <AdminCustomsDocuments />}
+          {activeNav === 'Cargo Verification' && <AdminCargoVerifications />}
 
           {activeNav === 'Stakeholder Feedback' && <article className="panel users-panel admin-page-panel">
             <div className="panel-heading">
@@ -4923,6 +5937,11 @@ function App() {
       await apiRequest('/api/auth/logout', { method: 'POST' })
     } catch (error) {
       if (error.status !== 401) throw error
+    }
+    if (user?.email) {
+      const email = user.email.toLowerCase()
+      window.sessionStorage.removeItem(`amfo.customer-page.${email}`)
+      window.sessionStorage.removeItem(`amfo.admin-page.${email}`)
     }
     setUser(null)
     setAuthNotice('You have signed out successfully.')

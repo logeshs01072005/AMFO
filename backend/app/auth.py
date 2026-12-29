@@ -236,6 +236,123 @@ def initialize_auth_database():
         )
         connection.execute(
             """
+            CREATE TABLE IF NOT EXISTS manual_cargo_catalog (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cargo_name TEXT NOT NULL,
+                normalized_name TEXT NOT NULL UNIQUE,
+                workflow_status TEXT NOT NULL DEFAULT 'AWAITING_ADMIN_REVIEW'
+                    CHECK (workflow_status IN (
+                        'AWAITING_ADMIN_REVIEW',
+                        'MORE_INFORMATION_REQUIRED',
+                        'APPROVED',
+                        'REJECTED'
+                    )),
+                classification_status TEXT NOT NULL DEFAULT 'UNKNOWN'
+                    CHECK (classification_status IN (
+                        'UNKNOWN', 'ALLOWED', 'PENDING', 'RESTRICTED'
+                    )),
+                restriction_type TEXT,
+                reason TEXT,
+                admin_comment TEXT,
+                created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                reviewed_at TEXT,
+                reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cargo_verification_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                submitted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                manual_catalog_id INTEGER
+                    REFERENCES manual_cargo_catalog(id) ON DELETE CASCADE,
+                cargo_name TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                workflow_status TEXT NOT NULL DEFAULT 'AWAITING_ADMIN_REVIEW'
+                    CHECK (workflow_status IN (
+                        'AWAITING_ADMIN_REVIEW',
+                        'MORE_INFORMATION_REQUIRED',
+                        'APPROVED',
+                        'REJECTED'
+                    )),
+                classification_status TEXT NOT NULL DEFAULT 'UNKNOWN'
+                    CHECK (classification_status IN (
+                        'UNKNOWN', 'ALLOWED', 'PENDING', 'RESTRICTED'
+                    )),
+                restriction_type TEXT,
+                reason TEXT,
+                admin_comment TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                reviewed_at TEXT,
+                reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS cargo_verification_user_idx
+            ON cargo_verification_requests(user_id, id DESC)
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS cargo_verification_status_idx
+            ON cargo_verification_requests(workflow_status, id DESC)
+            """
+        )
+        request_columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(cargo_verification_requests)"
+            ).fetchall()
+        }
+        if "manual_catalog_id" not in request_columns:
+            connection.execute(
+                """
+                ALTER TABLE cargo_verification_requests
+                ADD COLUMN manual_catalog_id INTEGER
+                    REFERENCES manual_cargo_catalog(id) ON DELETE CASCADE
+                """
+            )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS cargo_verification_catalog_idx
+            ON cargo_verification_requests(manual_catalog_id, id)
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS cargo_verification_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id INTEGER NOT NULL
+                    REFERENCES cargo_verification_requests(id) ON DELETE CASCADE,
+                actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                actor_role TEXT NOT NULL CHECK (actor_role IN ('admin', 'user')),
+                action TEXT NOT NULL CHECK (action IN (
+                    'SUBMITTED',
+                    'RESUBMITTED',
+                    'APPROVE',
+                    'REQUEST_MORE_INFORMATION',
+                    'REJECT'
+                )),
+                cargo_name TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                workflow_status TEXT NOT NULL,
+                classification_status TEXT NOT NULL,
+                restriction_type TEXT,
+                reason TEXT,
+                comment TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
             CREATE TABLE IF NOT EXISTS customs_documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
@@ -379,6 +496,17 @@ def initialize_auth_database():
             connection.execute(
                 "ALTER TABLE quotations ADD COLUMN customs_status_updated_by INTEGER REFERENCES users(id)"
             )
+        for column, definition in (
+            ("cargo_source", "TEXT NOT NULL DEFAULT 'catalog'"),
+            ("cargo_verification_id", "INTEGER REFERENCES cargo_verification_requests(id) ON DELETE SET NULL"),
+            ("cargo_restriction_type", "TEXT"),
+            ("cargo_classification_status", "TEXT NOT NULL DEFAULT 'UNKNOWN'"),
+            ("cargo_reason", "TEXT"),
+        ):
+            if column not in quotation_columns:
+                connection.execute(
+                    f"ALTER TABLE quotations ADD COLUMN {column} {definition}"
+                )
         revision_columns = {
             "version": "INTEGER NOT NULL DEFAULT 1",
             "original_data_json": "TEXT",
@@ -814,6 +942,11 @@ def create_quotation(
     route_id: str,
     cargo_type: str,
     containers: int,
+    cargo_source: str = "catalog",
+    cargo_verification_id: int | None = None,
+    cargo_restriction_type: str | None = None,
+    cargo_classification_status: str = "UNKNOWN",
+    cargo_reason: str | None = None,
     hs_code: str | None = None,
     pricing_snapshot: dict | None = None,
     weather_snapshot: dict | None = None,
@@ -822,6 +955,11 @@ def create_quotation(
         original_data = {
             "route_id": route_id,
             "cargo_type": cargo_type,
+            "cargo_source": cargo_source,
+            "cargo_verification_id": cargo_verification_id,
+            "cargo_restriction_type": cargo_restriction_type,
+            "cargo_classification_status": cargo_classification_status,
+            "cargo_reason": cargo_reason,
             "hs_code": hs_code,
             "containers": containers,
             "pricing": pricing_snapshot,
@@ -831,10 +969,12 @@ def create_quotation(
             """
             INSERT INTO quotations (
                 created_by, customer_name, route_id, cargo_type, containers,
+                cargo_source, cargo_verification_id, cargo_restriction_type,
+                cargo_classification_status, cargo_reason,
                 hs_code, pricing_snapshot_json, weather_snapshot_json, pricing_checked_at,
                 status, version, original_data_json, updated_data_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'SUBMITTED', 1, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'SUBMITTED', 1, ?, ?)
             """,
             (
                 user_id,
@@ -842,6 +982,11 @@ def create_quotation(
                 route_id,
                 cargo_type.strip(),
                 containers,
+                cargo_source,
+                cargo_verification_id,
+                cargo_restriction_type,
+                cargo_classification_status,
+                cargo_reason,
                 hs_code,
                 json.dumps(pricing_snapshot, sort_keys=True)
                 if pricing_snapshot is not None
@@ -1014,6 +1159,11 @@ def respond_to_quotation_revision(
     weather_snapshot: dict,
     updated_data: dict,
     selected_alternative: dict | None = None,
+    cargo_source: str = "catalog",
+    cargo_verification_id: int | None = None,
+    cargo_restriction_type: str | None = None,
+    cargo_classification_status: str = "UNKNOWN",
+    cargo_reason: str | None = None,
 ):
     with database_connection() as connection:
         row = connection.execute(
@@ -1062,6 +1212,9 @@ def respond_to_quotation_revision(
             """
             UPDATE quotations
             SET status = 'RESUBMITTED', route_id = ?, cargo_type = ?,
+                cargo_source = ?, cargo_verification_id = ?,
+                cargo_restriction_type = ?, cargo_classification_status = ?,
+                cargo_reason = ?,
                 containers = ?, version = ?, updated_data_json = ?,
                 approved_at = NULL,
                 pricing_snapshot_json = ?, weather_snapshot_json = ?,
@@ -1071,6 +1224,11 @@ def respond_to_quotation_revision(
             (
                 route_id,
                 cargo_type.strip(),
+                cargo_source,
+                cargo_verification_id,
+                cargo_restriction_type,
+                cargo_classification_status,
+                cargo_reason,
                 containers,
                 version,
                 revision_updated,
@@ -1121,6 +1279,8 @@ def update_shipment_status(
 def list_quotations(user_id: int | None = None):
     query = """
         SELECT q.id, q.created_by, q.customer_name, q.route_id, q.cargo_type,
+               q.cargo_source, q.cargo_verification_id, q.cargo_restriction_type,
+               q.cargo_classification_status, q.cargo_reason,
                q.hs_code, q.customs_status, q.customs_status_comment,
                q.customs_status_updated_at, q.customs_status_updated_by,
                q.containers, q.status, q.shipment_status,
@@ -1227,6 +1387,17 @@ def reactivate_customer(user_id: int):
 
 def delete_user(user_id: int):
     with database_connection() as connection:
+        connection.execute(
+            """
+            DELETE FROM manual_cargo_catalog
+            WHERE created_by = ?
+              AND workflow_status IN (
+                  'AWAITING_ADMIN_REVIEW',
+                  'MORE_INFORMATION_REQUIRED'
+              )
+            """,
+            (user_id,),
+        )
         cursor = connection.execute(
             "DELETE FROM users WHERE id = ?",
             (user_id,),

@@ -92,7 +92,7 @@ class CustomsDocumentApiTests(unittest.TestCase):
             "/api/quotations",
             json={
                 "route_id": "R002",
-                "cargo_type": "Electronics",
+                "cargo_type": "Electronic Goods",
                 "containers": 1,
             },
         )
@@ -124,6 +124,42 @@ class CustomsDocumentApiTests(unittest.TestCase):
         self.assertIsNone(assessment["hs_code_required"])
         self.assertFalse(assessment["restriction_rules_configured"])
         self.assertIn("Upload or replace", assessment["recommendation"])
+
+    def test_customer_customs_report_is_owner_scoped(self):
+        response = self.client.get(
+            f"/api/quotations/{self.quote_id}/customs-assessment"
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        assessment = response.json()["assessment"]
+        self.assertEqual(assessment["quotation_id"], self.quote_id)
+        self.assertEqual(assessment["route_id"], "R002")
+        self.assertEqual(assessment["cargo_type"], "Electronic Goods")
+        self.assertEqual(assessment["customs_status"], "WARNING")
+        self.assertEqual(
+            assessment["admin_customs_status"],
+            "PENDING_VERIFICATION",
+        )
+
+        other_customer = auth.create_user(
+            f"other-document-customer-{id(self)}@example.com",
+            "other-document-customer-password",
+            "Other Document Customer",
+        )
+        self.addCleanup(auth.delete_user, other_customer["id"])
+        other_client = TestClient(main.app)
+        self.addCleanup(other_client.close)
+        self.assertEqual(
+            _login(
+                other_client,
+                other_customer["email"],
+                "other-document-customer-password",
+            ).status_code,
+            200,
+        )
+        forbidden = other_client.get(
+            f"/api/quotations/{self.quote_id}/customs-assessment"
+        )
+        self.assertEqual(forbidden.status_code, 404)
 
     def test_customer_upload_admin_review_and_private_download(self):
         uploaded = self.client.post(
@@ -169,7 +205,7 @@ class CustomsDocumentApiTests(unittest.TestCase):
             json={
                 "customer_user_id": self.customer["id"],
                 "route_id": "R002",
-                "cargo_type": "Electronics",
+                "cargo_type": "Electronic Goods",
                 "containers": 1,
             },
         )
@@ -199,7 +235,7 @@ class CustomsDocumentApiTests(unittest.TestCase):
             "/api/quotations",
             json={
                 "route_id": "R002",
-                "cargo_type": "Electronics",
+                "cargo_type": "Electronic Goods",
                 "containers": 1,
                 "hs_code": "850440",
             },
@@ -218,7 +254,7 @@ class CustomsDocumentApiTests(unittest.TestCase):
             "/api/quotations",
             json={
                 "route_id": "R002",
-                "cargo_type": "Electronics",
+                "cargo_type": "Electronic Goods",
                 "containers": 1,
                 "hs_code": "not-a-code",
             },
@@ -368,7 +404,7 @@ class CustomsDocumentApiTests(unittest.TestCase):
             "/api/quotations",
             json={
                 "route_id": "R002",
-                "cargo_type": "Machinery",
+                "cargo_type": "Machinery and Equipment",
                 "containers": 1,
             },
         )
@@ -479,7 +515,7 @@ class CustomsDocumentApiTests(unittest.TestCase):
             "/api/quotations",
             json={
                 "route_id": "R002",
-                "cargo_type": "Machinery",
+                "cargo_type": "Machinery and Equipment",
                 "containers": 1,
             },
         )

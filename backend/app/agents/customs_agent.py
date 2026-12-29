@@ -13,7 +13,10 @@ class CustomsAgent:
             quotation = connection.execute(
                 """
                 SELECT id, created_by, route_id, cargo_type, hs_code,
-                       customs_status
+                       cargo_source, cargo_verification_id,
+                       cargo_restriction_type, cargo_classification_status,
+                       cargo_reason, customs_status, customs_status_comment,
+                       customs_status_updated_at
                 FROM quotations
                 WHERE id = ?
                 """,
@@ -27,7 +30,7 @@ class CustomsAgent:
 
             rows = connection.execute(
                 """
-                SELECT document_type, status, admin_comment
+                SELECT document_type, original_filename, status, admin_comment
                 FROM customs_documents
                 WHERE quotation_id = ? AND user_id = ?
                 ORDER BY id DESC
@@ -61,6 +64,9 @@ class CustomsAgent:
                     "document_type": document_type,
                     "required": is_required,
                     "status": document_status,
+                    "original_filename": (
+                        latest["original_filename"] if latest else None
+                    ),
                     "admin_comment": latest["admin_comment"] if latest else None,
                 }
             )
@@ -114,7 +120,19 @@ class CustomsAgent:
             "quotation_id": quotation["id"],
             "route_id": quotation["route_id"],
             "cargo_type": quotation["cargo_type"],
+            "cargo_source": quotation["cargo_source"],
+            "cargo_verification_id": quotation["cargo_verification_id"],
+            "cargo_restriction_type": quotation["cargo_restriction_type"],
+            "cargo_classification_status": quotation[
+                "cargo_classification_status"
+            ],
+            "cargo_reason": quotation["cargo_reason"],
             "hs_code": quotation["hs_code"],
+            "admin_customs_status": stored_status,
+            "customs_status_comment": quotation["customs_status_comment"],
+            "customs_status_updated_at": quotation[
+                "customs_status_updated_at"
+            ],
             "hs_code_required": None,
             "hs_code_provided": bool(quotation["hs_code"]),
             "restriction_rules_configured": False,

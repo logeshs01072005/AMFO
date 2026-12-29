@@ -79,7 +79,7 @@ class AuthenticationTests(unittest.TestCase):
         with patch.object(
             main.quotation_service,
             "price_route",
-            side_effect=[original, changed, changed, changed],
+            side_effect=[original] + [changed] * 8,
         ):
             with TestClient(main.app) as client:
                 self.assertEqual(
@@ -98,12 +98,23 @@ class AuthenticationTests(unittest.TestCase):
                     json={
                         "customer_user_id": customer["id"],
                         "route_id": "R001",
-                        "cargo_type": "electronics",
+                        "cargo_type": "Electronic Goods",
                         "containers": 1,
                     },
                 )
                 self.assertEqual(created.status_code, 201)
+                self.assertEqual(created.json()["status"], "Submitted")
                 quote_id = created.json()["id"]
+
+                set_pending = client.patch(
+                    f"/api/admin/quotations/{quote_id}/status",
+                    json={"status": "Pending"},
+                )
+                self.assertEqual(set_pending.status_code, 200)
+                self.assertEqual(
+                    set_pending.json()["quotation"]["status"],
+                    "Pending",
+                )
 
                 rechecked = client.patch(
                     f"/api/admin/quotations/{quote_id}/status",
@@ -171,7 +182,7 @@ class AuthenticationTests(unittest.TestCase):
                     "/api/quotations",
                     json={
                         "route_id": "R001",
-                        "cargo_type": "electronics",
+                        "cargo_type": "Electronic Goods",
                         "containers": 1,
                     },
                 )
@@ -256,7 +267,7 @@ class AuthenticationTests(unittest.TestCase):
                 "/api/quotations",
                 json={
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -322,7 +333,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "customer_user_id": customer["id"],
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -388,7 +399,7 @@ class AuthenticationTests(unittest.TestCase):
                 "/api/quotations",
                 json={
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -434,7 +445,7 @@ class AuthenticationTests(unittest.TestCase):
                     "action": "SELECT_ALTERNATIVE",
                     "alternative_index": 0,
                     "route_id": "R002",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 2,
                 },
             )
@@ -590,6 +601,17 @@ class AuthenticationTests(unittest.TestCase):
                 },
             )
             self.assertEqual(admin_login.status_code, 200)
+            admin_id = next(
+                account["id"]
+                for account in auth.list_users()
+                if account["email"] == "admin@example.com"
+            )
+            with auth.database_connection() as connection:
+                connection.execute(
+                    "DELETE FROM notifications WHERE user_id = ?",
+                    (admin_id,),
+                )
+                connection.commit()
 
             registration = post_with_captcha(
                 client,
@@ -610,7 +632,7 @@ class AuthenticationTests(unittest.TestCase):
                 "/api/quotations",
                 json={
                     "route_id": route["route_id"],
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 2,
                 },
             )
@@ -1029,7 +1051,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "origin": "Chennai",
                     "destination": "Rotterdam",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 2,
                 },
             )
@@ -1126,7 +1148,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "origin": "Chennai",
                     "destination": "Rotterdam",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 2,
                 },
             )
@@ -1153,7 +1175,7 @@ class AuthenticationTests(unittest.TestCase):
                 "/api/quotations",
                 json={
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 2,
                 },
             )
@@ -1197,7 +1219,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "origin": "Chennai",
                     "destination": "Rotterdam",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 2,
                 },
             )
@@ -1225,7 +1247,7 @@ class AuthenticationTests(unittest.TestCase):
                 "/api/quotations",
                 json={
                     "route_id": "R011",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -1336,7 +1358,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "customer_user_id": 999999,
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -1347,7 +1369,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "customer_user_id": customer_user_id,
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -1371,7 +1393,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "customer_user_id": admin_user_id,
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )
@@ -1403,7 +1425,7 @@ class AuthenticationTests(unittest.TestCase):
                 json={
                     "customer_user_id": customer_user_id,
                     "route_id": "R001",
-                    "cargo_type": "electronics",
+                    "cargo_type": "Electronic Goods",
                     "containers": 1,
                 },
             )

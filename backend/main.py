@@ -29,6 +29,20 @@ from app.customs_documents import (
     list_customs_document_storage_keys,
     review_customs_document,
 )
+from app.cargo_verification import (
+    CargoVerificationConflict,
+    classify_catalog_cargo,
+    create_cargo_verification_request,
+    get_approved_manual_cargo,
+    get_cargo_catalog,
+    get_manual_cargo_catalog,
+    get_manual_cargo_entry,
+    initialize_manual_cargo_catalog,
+    get_cargo_verification_request,
+    list_cargo_verification_requests,
+    resubmit_cargo_verification_request,
+    review_cargo_verification_request,
+)
 from app.services.quotation_services import QuotationService
 from app.auth import (
     SESSION_SECRET,
@@ -71,6 +85,9 @@ from app.auth import (
 from app import supabase_auth
 from app.models import (
     AccountRequest,
+    CargoVerificationCreateRequest,
+    CargoVerificationResubmissionRequest,
+    CargoVerificationReviewRequest,
     CreateRouteRequest,
     CreatePricingRequest,
     CreateWeatherRequest,
@@ -140,6 +157,13 @@ def _revise_quote_for_live_change(
     original_data = {
         "route_id": quote["route_id"],
         "cargo_type": quote["cargo_type"],
+        "cargo_source": quote.get("cargo_source", "catalog"),
+        "cargo_verification_id": quote.get("cargo_verification_id"),
+        "cargo_restriction_type": quote.get("cargo_restriction_type"),
+        "cargo_classification_status": quote.get(
+            "cargo_classification_status", "UNKNOWN"
+        ),
+        "cargo_reason": quote.get("cargo_reason"),
         "containers": quote["containers"],
         "pricing": previous_pricing,
         "weather": quote.get("weather_snapshot"),
@@ -190,6 +214,7 @@ def _revise_quote_for_live_change(
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     initialize_auth_database()
+    initialize_manual_cargo_catalog()
     yield
 
 
@@ -383,7 +408,7 @@ def _quote_response(
         else route["base_freight_usd"]
     )
     status_aliases = {
-        "PENDING_APPROVAL": "Submitted",
+        "PENDING_APPROVAL": "Pending",
         "DRAFT": "Draft",
         "SUBMITTED": "Submitted",
         "UNDER_REVIEW": "Under Review",
@@ -416,6 +441,13 @@ def _quote_response(
         "origin_port": route["origin_port"],
         "destination_port": route["destination_port"],
         "cargo_type": quote["cargo_type"],
+        "cargo_source": quote.get("cargo_source", "catalog"),
+        "cargo_verification_id": quote.get("cargo_verification_id"),
+        "cargo_restriction_type": quote.get("cargo_restriction_type"),
+        "cargo_classification_status": quote.get(
+            "cargo_classification_status", "UNKNOWN"
+        ),
+        "cargo_reason": quote.get("cargo_reason"),
         "hs_code": quote.get("hs_code"),
         "customs_status": quote.get("customs_status") or "PENDING_VERIFICATION",
         "customs_status_comment": quote.get("customs_status_comment"),
@@ -1352,6 +1384,291 @@ def customer_quotations(user: dict = Depends(get_current_user)):
     }
 
 
+def _resolve_quote_cargo(payload: QuoteRequest) -> dict:
+    if payload.cargo_source == "catalog":
+        classification = classify_catalog_cargo(payload.cargo_type)
+        if classification is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Choose a cargo type from the predefined catalog or submit a manual verification request.",
+            )
+        if classification["status"] == "RESTRICTED":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{classification['cargo_name']} is restricted and cannot be quoted.",
+            )
+        if payload.cargo_verification_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Predefined cargo does not use a manual verification request.",
+            )
+        return {
+            "cargo_type": classification["cargo_name"],
+            "cargo_source": "catalog",
+            "cargo_verification_id": None,
+            "cargo_restriction_type": classification["restriction_type"],
+            "cargo_classification_status": classification["status"],
+            "cargo_reason": classification["reason"],
+        }
+
+    manual_entry = get_manual_cargo_entry(payload.cargo_type)
+    if manual_entry is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Submit a manual cargo verification request and wait for approval before requesting a quotation.",
+        )
+    approved_cargo = get_approved_manual_cargo(
+        request_id=payload.cargo_verification_id,
+        cargo_name=payload.cargo_type,
+    )
+    if approved_cargo is None:
+        if (
+            manual_entry["workflow_status"] == "REJECTED"
+            or manual_entry["classification_status"] == "RESTRICTED"
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="This cargo request was rejected or classified as restricted.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Manual cargo must be approved before quotation submission. "
+                f"Current review status: {manual_entry['workflow_status']}."
+            ),
+        )
+    if (
+        payload.cargo_verification_id is not None
+        and approved_cargo["id"] != manual_entry["id"]
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="The selected cargo verification does not match this cargo name.",
+        )
+    return {
+        "cargo_type": manual_entry["cargo_name"],
+        "cargo_source": "manual",
+        "cargo_verification_id": (
+            payload.cargo_verification_id or manual_entry["verification_id"]
+        ),
+        "cargo_restriction_type": approved_cargo["restriction_type"],
+        "cargo_classification_status": approved_cargo["classification_status"],
+        "cargo_reason": approved_cargo["reason"],
+    }
+
+
+@app.get("/api/cargo-types")
+def cargo_types(_user: dict = Depends(get_current_user)):
+    return {
+        "cargo_types": get_cargo_catalog(),
+        "manual_cargo_types": get_manual_cargo_catalog(),
+    }
+
+
+@app.get("/api/cargo-verifications")
+def cargo_verifications(
+    customer_user_id: int | None = None,
+    user: dict = Depends(get_current_user),
+):
+    target_user_id = user["id"]
+    if customer_user_id is not None:
+        if user["role"] != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only administrators can view another account's cargo requests.",
+            )
+        customer = next(
+            (
+                account
+                for account in list_users()
+                if account["id"] == customer_user_id and account["is_active"]
+            ),
+            None,
+        )
+        if customer is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="The selected customer account was not found.",
+            )
+        target_user_id = customer_user_id
+    return {
+        "verification_requests": list_cargo_verification_requests(
+            user_id=target_user_id
+        )
+    }
+
+
+@app.post("/api/cargo-verifications", status_code=status.HTTP_201_CREATED)
+def submit_cargo_verification(
+    payload: CargoVerificationCreateRequest,
+    user: dict = Depends(get_current_user),
+):
+    target_user_id = user["id"]
+    if payload.customer_user_id is not None:
+        if user["role"] != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only administrators can submit cargo requests for customers.",
+            )
+        customer = next(
+            (
+                account
+                for account in list_users()
+                if account["id"] == payload.customer_user_id and account["is_active"]
+            ),
+            None,
+        )
+        if customer is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="The selected customer account was not found.",
+            )
+        target_user_id = payload.customer_user_id
+
+    cargo_name = " ".join(payload.cargo_name.split())
+    if not cargo_name:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Enter the cargo name to request verification.",
+        )
+    try:
+        verification = create_cargo_verification_request(
+            user_id=target_user_id,
+            submitted_by=user["id"],
+            cargo_name=cargo_name,
+            details=payload.details,
+        )
+    except CargoVerificationConflict as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
+
+    _notify_admins(
+        "cargo_verification",
+        f"Cargo review requested · {cargo_name}",
+        f"{verification['customer_name'] or verification['customer_email']} "
+        f"submitted {cargo_name} for cargo verification.",
+    )
+    return {"verification_request": verification}
+
+
+@app.put("/api/cargo-verifications/{request_id}/resubmit")
+def resubmit_cargo_verification(
+    request_id: int,
+    payload: CargoVerificationResubmissionRequest,
+    user: dict = Depends(get_current_user),
+):
+    if not " ".join(payload.cargo_name.split()):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Enter the cargo name.",
+        )
+    if not payload.details.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide the additional information requested by the administrator.",
+        )
+    try:
+        verification = resubmit_cargo_verification_request(
+            request_id=request_id,
+            user_id=user["id"],
+            cargo_name=payload.cargo_name,
+            details=payload.details,
+        )
+    except CargoVerificationConflict as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
+    if verification is None:
+        existing = get_cargo_verification_request(request_id)
+        if existing is None or existing["user_id"] != user["id"]:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Cargo verification request not found.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only requests awaiting more information can be resubmitted.",
+        )
+    _notify_admins(
+        "cargo_verification",
+        f"Cargo details resubmitted · {verification['cargo_name']}",
+        f"{verification['customer_name'] or verification['customer_email']} "
+        f"resubmitted details for cargo verification request {request_id}.",
+    )
+    return {"verification_request": verification}
+
+
+@app.get("/api/admin/cargo-verifications")
+def admin_cargo_verifications(_user: dict = Depends(get_current_admin)):
+    return {
+        "verification_requests": list_cargo_verification_requests()
+    }
+
+
+@app.patch("/api/admin/cargo-verifications/{request_id}")
+def admin_review_cargo_verification(
+    request_id: int,
+    payload: CargoVerificationReviewRequest,
+    admin: dict = Depends(get_current_admin),
+):
+    comment = payload.comment.strip()
+    reason = (payload.reason or "").strip()
+    restriction_type = (payload.restriction_type or "").strip()
+    if payload.action == "APPROVE" and not (reason and restriction_type):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide the restriction type and regulatory review reason before approval.",
+        )
+    if payload.action in {"REJECT", "REQUEST_MORE_INFORMATION"} and not comment:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Provide a comment for this review action.",
+        )
+    try:
+        verification = review_cargo_verification_request(
+            request_id=request_id,
+            reviewer_id=admin["id"],
+            action=payload.action,
+            classification_status=payload.classification_status,
+            restriction_type=restriction_type or None,
+            reason=reason or None,
+            comment=comment,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    if verification is None:
+        existing = get_cargo_verification_request(request_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Cargo verification request not found.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This cargo request is no longer awaiting administrator review.",
+        )
+
+    outcome = {
+        "APPROVE": "approved",
+        "REQUEST_MORE_INFORMATION": "needs more information",
+        "REJECT": "rejected",
+    }[payload.action]
+    _notify_users(
+        [verification["user_id"]],
+        "cargo_verification",
+        f"Cargo review update · {verification['cargo_name']}",
+        f"Your cargo verification request was {outcome}. "
+        f"{comment or verification['reason'] or ''}".strip(),
+    )
+    return {"verification_request": verification}
+
+
 @app.post("/api/quotations", status_code=status.HTTP_201_CREATED)
 def request_quotation(
     payload: QuoteRequest,
@@ -1388,6 +1705,7 @@ def request_quotation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The selected route was not found.",
         )
+    cargo_classification = _resolve_quote_cargo(payload)
 
     pricing_result = quotation_service.price_route(
         route_id=route["route_id"],
@@ -1410,7 +1728,7 @@ def request_quotation(
         user_id=quotation_user_id,
         customer_name=customer_name,
         route_id=route["route_id"],
-        cargo_type=payload.cargo_type,
+        **cargo_classification,
         containers=payload.containers,
         hs_code=payload.hs_code,
         pricing_snapshot=pricing_result,
@@ -1427,9 +1745,15 @@ def request_quotation(
         f"{'container' if payload.containers == 1 else 'containers'}"
     )
     quote_summary = (
-        f"{route['origin']} → {route['destination']} · {payload.cargo_type} · "
+        f"{route['origin']} → {route['destination']} · "
+        f"{cargo_classification['cargo_type']} · "
         f"{container_count}."
     )
+    if cargo_classification["cargo_classification_status"] == "PENDING":
+        quote_summary += (
+            " Cargo classification requires administrator verification: "
+            f"{cargo_classification['cargo_reason']}"
+        )
     if user["role"] == "admin" and payload.customer_user_id is not None:
         _notify_users(
             [quotation_user_id],
@@ -1808,6 +2132,23 @@ def admin_customs_assessment(
     return {"assessment": assessment}
 
 
+@app.get("/api/quotations/{quote_id}/customs-assessment")
+def customer_customs_assessment(
+    quote_id: int,
+    user: dict = Depends(get_current_user),
+):
+    quote = next(
+        (item for item in list_quotations(user["id"]) if item["id"] == quote_id),
+        None,
+    )
+    if quote is None:
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    assessment = customs_agent.validate_customs(quote_id)
+    if assessment["status"] == "not_found":
+        raise HTTPException(status_code=404, detail="Quotation not found.")
+    return {"assessment": assessment}
+
+
 @app.patch("/api/admin/quotations/{quote_id}/customs-status")
 def admin_update_customs_status(
     quote_id: int,
@@ -1925,6 +2266,13 @@ def admin_request_quotation_revision(
     original_data = {
         "route_id": quote["route_id"],
         "cargo_type": quote["cargo_type"],
+        "cargo_source": quote.get("cargo_source", "catalog"),
+        "cargo_verification_id": quote.get("cargo_verification_id"),
+        "cargo_restriction_type": quote.get("cargo_restriction_type"),
+        "cargo_classification_status": quote.get(
+            "cargo_classification_status", "UNKNOWN"
+        ),
+        "cargo_reason": quote.get("cargo_reason"),
         "containers": quote["containers"],
         "pricing": quote.get("pricing_snapshot"),
         "weather": quote.get("weather_snapshot"),
@@ -1932,6 +2280,13 @@ def admin_request_quotation_revision(
     updated_data = {
         "route_id": quote["route_id"],
         "cargo_type": quote["cargo_type"],
+        "cargo_source": quote.get("cargo_source", "catalog"),
+        "cargo_verification_id": quote.get("cargo_verification_id"),
+        "cargo_restriction_type": quote.get("cargo_restriction_type"),
+        "cargo_classification_status": quote.get(
+            "cargo_classification_status", "UNKNOWN"
+        ),
+        "cargo_reason": quote.get("cargo_reason"),
         "containers": quote["containers"],
         "pricing": updated_pricing,
         "weather": updated_weather,
@@ -2025,6 +2380,16 @@ def customer_respond_to_revision(
         )
         cargo_type = payload.cargo_type or quote["cargo_type"]
         containers = payload.containers or quote["containers"]
+        cargo_classification = _resolve_quote_cargo(
+            QuoteRequest(
+                route_id=route_id,
+                cargo_type=cargo_type,
+                cargo_source=quote.get("cargo_source", "catalog"),
+                cargo_verification_id=quote.get("cargo_verification_id"),
+                containers=containers,
+            ),
+        )
+        cargo_type = cargo_classification["cargo_type"]
         route = route_agent.get_route(route_id)
         if route is None:
             raise HTTPException(status_code=422, detail="The selected route is not available.")
@@ -2041,7 +2406,7 @@ def customer_respond_to_revision(
         weather = weather_agent.assess_weather(route_id)
         updated_data = {
             "route_id": route_id,
-            "cargo_type": cargo_type,
+            **cargo_classification,
             "containers": containers,
             "pricing": pricing,
             "weather": weather,
@@ -2057,6 +2422,13 @@ def customer_respond_to_revision(
             weather_snapshot=weather,
             updated_data=updated_data,
             selected_alternative=selected,
+            cargo_source=cargo_classification["cargo_source"],
+            cargo_verification_id=cargo_classification["cargo_verification_id"],
+            cargo_restriction_type=cargo_classification["cargo_restriction_type"],
+            cargo_classification_status=cargo_classification[
+                "cargo_classification_status"
+            ],
+            cargo_reason=cargo_classification["cargo_reason"],
         )
         message = "Your revised quotation was submitted for final approval."
     if not success:
@@ -2320,6 +2692,15 @@ def customer_resubmit_quotation(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Route {quote['route_id']} is no longer available.",
         )
+    cargo_classification = _resolve_quote_cargo(
+        QuoteRequest(
+            route_id=quote["route_id"],
+            cargo_type=quote["cargo_type"],
+            cargo_source=quote.get("cargo_source", "catalog"),
+            cargo_verification_id=quote.get("cargo_verification_id"),
+            containers=quote["containers"],
+        ),
+    )
     current_pricing = quotation_service.price_route(
         route_id=route["route_id"],
         base_freight=route["base_freight_usd"],
@@ -2338,7 +2719,7 @@ def customer_resubmit_quotation(
         user_id=user["id"],
         customer_name=quote["customer_name"],
         route_id=route["route_id"],
-        cargo_type=quote["cargo_type"],
+        **cargo_classification,
         containers=quote["containers"],
         hs_code=quote.get("hs_code"),
         pricing_snapshot=current_pricing,

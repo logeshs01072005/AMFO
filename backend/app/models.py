@@ -68,6 +68,8 @@ class QuotationFeedbackRequest(BaseModel):
 class QuoteRequest(BaseModel):
     route_id: str = Field(min_length=1, max_length=20)
     cargo_type: str = Field(min_length=1, max_length=100)
+    cargo_source: Literal["catalog", "manual"] = "catalog"
+    cargo_verification_id: int | None = Field(default=None, gt=0)
     containers: int = Field(ge=1, le=500)
     hs_code: str | None = Field(
         default=None,
@@ -190,3 +192,22 @@ class UpdateShipmentStatusRequest(BaseModel):
 class CustomsDocumentReviewRequest(BaseModel):
     status: Literal["APPROVED", "REJECTED"]
     comment: str = Field(default="", max_length=1000)
+
+
+class CargoVerificationCreateRequest(BaseModel):
+    cargo_name: str = Field(min_length=1, max_length=100)
+    details: str = Field(default="", max_length=2000)
+    customer_user_id: int | None = Field(default=None, gt=0)
+
+
+class CargoVerificationResubmissionRequest(BaseModel):
+    cargo_name: str = Field(min_length=1, max_length=100)
+    details: str = Field(min_length=1, max_length=2000)
+
+
+class CargoVerificationReviewRequest(BaseModel):
+    action: Literal["APPROVE", "REQUEST_MORE_INFORMATION", "REJECT"]
+    classification_status: Literal["ALLOWED", "RESTRICTED"] | None = None
+    restriction_type: str | None = Field(default=None, max_length=120)
+    reason: str | None = Field(default=None, max_length=2000)
+    comment: str = Field(default="", max_length=2000)

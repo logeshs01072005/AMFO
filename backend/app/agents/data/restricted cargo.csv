@@ -1,0 +1,16 @@
+cargo_name,restriction_type,status,reason
+General Merchandise,General Cargo,ALLOWED,Standard cargo
+Textiles and Garments,General Cargo,ALLOWED,Standard cargo
+Electronic Goods,General Cargo,ALLOWED,Standard cargo
+Machinery and Equipment,General Cargo,ALLOWED,Standard cargo
+Automobile Parts,General Cargo,ALLOWED,Standard cargo
+Furniture,General Cargo,ALLOWED,Standard cargo
+Food Products,Food Cargo,ALLOWED,Subject to food safety requirements
+Fresh Fruits and Vegetables,Perishable Cargo,ALLOWED,Subject to phytosanitary requirements
+Frozen Food,Perishable Cargo,ALLOWED,Cold chain requirements apply
+Pharmaceutical Products,Pharmaceutical Cargo,PENDING,Admin verification required
+Lithium Batteries,Dangerous Goods,PENDING,Verify applicable transport classification
+Chemicals,Hazardous Cargo,PENDING,Verify chemical classification
+Flammable Liquids,Dangerous Goods,PENDING,Verify transport classification
+Radioactive Materials,Hazardous Cargo,PENDING,Verify regulatory requirements
+Explosives,Special Cargo,PENDING,Admin and regulatory verification required

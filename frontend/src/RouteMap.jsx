@@ -101,13 +101,18 @@ function longitudeNear(longitude, referenceLongitude) {
   return referenceLongitude + ((((longitude - referenceLongitude) + 540) % 360) - 180)
 }
 
+function coordinateDistanceSquared(point, reference) {
+  const longitudeDelta = longitudeNear(point[1], reference[1]) - reference[1]
+  const latitudeDelta = point[0] - reference[0]
+  return latitudeDelta ** 2 + longitudeDelta ** 2
+}
+
 const MAX_ROUTE_SNAP_DISTANCE_KM = 250
 const SEA_ROUTE_CACHE = new Map()
 
 function getSeaRouteSegments(originCoordinates, destinationCoordinates) {
   const cacheKey = [originCoordinates, destinationCoordinates]
     .map((point) => point.map((coordinate) => coordinate.toFixed(5)).join(','))
-    .sort()
     .join('|')
   if (SEA_ROUTE_CACHE.has(cacheKey)) return SEA_ROUTE_CACHE.get(cacheKey)
 
@@ -125,12 +130,26 @@ function getSeaRouteSegments(originCoordinates, destinationCoordinates) {
       throw new Error('The maritime network returned an unsupported route geometry.')
     }
 
-    const segments = route.geometry.coordinates
+    let segments = route.geometry.coordinates
       .filter((segment) => segment.length > 1)
       .map((segment) => segment.map(([longitude, latitude]) => [latitude, longitude]))
     if (!segments.length) {
       throw new NoRouteError('The maritime network returned no usable route geometry.')
     }
+
+    const firstPoint = segments[0][0]
+    const lastSegment = segments[segments.length - 1]
+    const lastPoint = lastSegment[lastSegment.length - 1]
+    const forwardDistance = coordinateDistanceSquared(firstPoint, originCoordinates)
+      + coordinateDistanceSquared(lastPoint, destinationCoordinates)
+    const reverseDistance = coordinateDistanceSquared(firstPoint, destinationCoordinates)
+      + coordinateDistanceSquared(lastPoint, originCoordinates)
+    if (reverseDistance < forwardDistance) {
+      segments = segments.reverse().map((segment) => segment.reverse())
+    }
+
+    segments[0].unshift(originCoordinates)
+    segments[segments.length - 1].push(destinationCoordinates)
 
     const result = { segments, error: '' }
     SEA_ROUTE_CACHE.set(cacheKey, result)
@@ -154,7 +173,6 @@ function buildRouteLanes(routes) {
     const pointKey = hasCoordinates
       ? [originCoordinates, destinationCoordinates]
         .map((point) => point.map((coordinate) => coordinate.toFixed(3)).join(','))
-        .sort()
         .join('|')
       : JSON.stringify([normalizeLocation(origin), normalizeLocation(destination)])
     const lane = lanes.get(pointKey) || {
@@ -202,6 +220,28 @@ function addRouteConnections(routeLayers, lanes, selectedRouteId) {
         })
       }
       line.addTo(routeLayers)
+
+      const arrowIndex = Math.floor(segment.length / 2)
+      const previousPoint = L.CRS.EPSG3857.project(
+        L.latLng(segment[Math.max(0, arrowIndex - 1)]),
+      )
+      const nextPoint = L.CRS.EPSG3857.project(
+        L.latLng(segment[Math.min(segment.length - 1, arrowIndex + 1)]),
+      )
+      const angle = Math.atan2(previousPoint.y - nextPoint.y, nextPoint.x - previousPoint.x)
+        * (180 / Math.PI)
+      const arrow = L.marker(segment[arrowIndex], {
+        icon: L.divIcon({
+          className: 'route-direction-icon',
+          html: `<span class="route-direction-arrow${highlighted ? ' route-direction-arrow-highlighted' : ''}" style="transform: rotate(${angle}deg)">➤</span>`,
+          iconSize: [16, 16],
+          iconAnchor: [8, 8],
+        }),
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: 1000,
+      })
+      arrow.addTo(routeLayers)
     })
   })
 }
@@ -240,9 +280,17 @@ function addRouteLayers(map, routes, selectedRouteId, markerRoutes, interactiveP
       normalizeLocation(getEnglishLocationName(route.origin)) === normalizedLocation ||
       normalizeLocation(getEnglishLocationName(route.destination)) === normalizedLocation,
     )
+    const selectedEndpoint = connectedRoutes.find(
+      (route) => route.route_id === selectedRouteId,
+    )
+    const endpointRole = selectedEndpoint
+      ? normalizeLocation(getEnglishLocationName(selectedEndpoint.origin)) === normalizedLocation
+        ? 'Origin'
+        : 'Destination'
+      : ''
     popup.textContent = interactivePorts
       ? `${location}: ${connectedRoutes.length} connected route options. Showing up to 12.`
-      : `Port location: ${location}`
+      : `${endpointRole ? `${endpointRole}: ` : 'Port location: '}${location}`
     const isRouteEndpoint = connectedRoutes.some((route) => route.route_id === selectedRouteId)
     const markerCoordinates = focusedCenterLongitude == null
       ? coordinates
@@ -254,7 +302,7 @@ function addRouteLayers(map, routes, selectedRouteId, markerRoutes, interactiveP
       fillColor: isRouteEndpoint ? '#d97732' : '#087f8c',
       fillOpacity: 1,
       className: isRouteEndpoint ? 'route-port-marker route-port-marker-selected' : 'route-port-marker',
-    }).bindPopup(popup).bindTooltip(location, {
+    }).bindPopup(popup).bindTooltip(`${endpointRole ? `${endpointRole}: ` : ''}${location}`, {
       direction: 'top',
       offset: [0, -7],
       permanent: markerRoutes.length <= 1,
@@ -394,7 +442,7 @@ export default function RouteMap({
         ref={containerRef}
         className="osm-route-map-canvas"
         role="img"
-        aria-label="Map showing indicative maritime-network corridors and port locations"
+        aria-label="Map showing port locations and maritime corridors with origin-to-destination direction arrows"
       />
       {unmappedLocations.length > 0 && (
         <div className="route-map-notice" role="status">
@@ -415,7 +463,7 @@ export default function RouteMap({
       )}
       <div className="route-map-footnote">
         <span><i className="route-map-legend-port" /> Port</span>
-        <span><i className="route-map-legend-route" /> Indicative sea corridor</span>
+        <span><i className="route-map-legend-route" /> Indicative sea corridor · arrows show direction</span>
         <small>Not navigation data or live vessel tracking</small>
       </div>
     </div>
